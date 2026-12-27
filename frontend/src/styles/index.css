@@ -1,8 +1,93 @@
-:root {
-  --app-max-width: 1200px;
+/* =========================================================
+   Strict 1:1 Douyin Web (douyin.com) Dark Mode Stylesheet
+   Colors: Canvas #161823 | Surface #252632 | Brand #FE2C55
+   No ambient glows, no neon gradients, no decorative blur.
+   ========================================================= */
+
+:root,
+html.dark {
+  --dy-bg: #161823;
+  --dy-bg-elevated: #1e202c;
+  --dy-surface: #252632;
+  --dy-surface-hover: #2d2e3b;
+  --dy-fill: rgba(255, 255, 255, 0.08);
+  --dy-fill-hover: rgba(255, 255, 255, 0.14);
+  --dy-fill-subtle: rgba(255, 255, 255, 0.04);
+  --dy-terminal: #12131c;
+
+  --dy-line: rgba(255, 255, 255, 0.06);
+  --dy-line-strong: rgba(255, 255, 255, 0.14);
+
+  --dy-text-1: rgba(255, 255, 255, 0.9);
+  --dy-text-2: rgba(255, 255, 255, 0.6);
+  --dy-text-3: rgba(255, 255, 255, 0.34);
+
+  --dy-red: #fe2c55;
+  --dy-red-hover: #f2264e;
+  --dy-red-active: #e02046;
+  --dy-cyan: #25f4ee;
+  --dy-green: #00c48c;
+  --dy-orange: #ff6e00;
+  --dy-amber: #ffab00;
+
+  --dy-header-h: 60px;
+  --dy-sidebar-w: 172px;
+  --dy-sidebar-compact-w: 72px;
+  --dy-bottomnav-h: 56px;
+
+  --dy-radius-sm: 6px;
+  --dy-radius-md: 8px;
+  --dy-radius-lg: 12px;
+
+  /* Element Plus Dark Variable Alignment */
+  color-scheme: dark;
+  --el-color-primary: #fe2c55;
+  --el-color-primary-light-3: #fe5677;
+  --el-color-primary-light-5: #fe8099;
+  --el-color-primary-light-7: #911e38;
+  --el-color-primary-light-8: #5e1929;
+  --el-color-primary-light-9: #341621;
+  --el-color-primary-dark-2: #d82246;
+
+  --el-color-success: #00c48c;
+  --el-color-warning: #ffab00;
+  --el-color-danger: #fe2c55;
+  --el-color-info: #86878b;
+
+  --el-bg-color: #161823;
+  --el-bg-color-page: #161823;
+  --el-bg-color-overlay: #252632;
+
+  --el-fill-color: rgba(255, 255, 255, 0.08);
+  --el-fill-color-light: rgba(255, 255, 255, 0.05);
+  --el-fill-color-lighter: rgba(255, 255, 255, 0.03);
+  --el-fill-color-extra-light: rgba(255, 255, 255, 0.02);
+  --el-fill-color-dark: rgba(255, 255, 255, 0.12);
+  --el-fill-color-darker: rgba(255, 255, 255, 0.16);
+  --el-fill-color-blank: #161823;
+
+  --el-text-color-primary: rgba(255, 255, 255, 0.9);
+  --el-text-color-regular: rgba(255, 255, 255, 0.75);
+  --el-text-color-secondary: rgba(255, 255, 255, 0.5);
+  --el-text-color-placeholder: rgba(255, 255, 255, 0.34);
+  --el-text-color-disabled: rgba(255, 255, 255, 0.25);
+
+  --el-border-color: rgba(255, 255, 255, 0.12);
+  --el-border-color-light: rgba(255, 255, 255, 0.08);
+  --el-border-color-lighter: rgba(255, 255, 255, 0.06);
+  --el-border-color-extra-light: rgba(255, 255, 255, 0.04);
+  --el-border-color-dark: rgba(255, 255, 255, 0.18);
+  --el-border-color-darker: rgba(255, 255, 255, 0.24);
+
+  --el-mask-color: rgba(22, 24, 35, 0.72);
+  --el-border-radius-base: 6px;
+  --el-border-radius-small: 4px;
 }
 
-* {
+/* ---- Reset & Base ---- */
+*,
+*::before,
+*::after {
   box-sizing: border-box;
 }
 
@@ -10,45 +95,40 @@ html,
 body {
   margin: 0;
   padding: 0;
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+  min-height: 100%;
+  background: var(--dy-bg);
+  color: var(--dy-text-1);
+  font-family: 'PingFang SC', 'DFPKingGothicGB-Regular', -apple-system, BlinkMacSystemFont,
+    'Helvetica Neue', 'Microsoft YaHei', Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  overflow-x: hidden;
 }
 
 #app {
   min-height: 100vh;
+  background: var(--dy-bg);
 }
 
-.layout-task {
-  height: 100vh;
+/* Douyin subtle thin scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.16);
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.26);
 }
 
-.layout-task .el-main {
-  min-height: 0;
-}
-
-.el-main.task-main {
-  padding: 0;
-  overflow: hidden;
-}
-
-.app-container {
-  max-width: var(--app-max-width);
-  margin: 0 auto;
-  padding: 16px;
-}
-
-.app-container.task-container {
-  height: 100%;
-  padding: 12px 16px;
-}
-
-.page-title {
-  font-size: 24px;
-  font-weight: 700;
-  margin: 8px 0 16px;
-}
-
+/* ---- Utility ---- */
 .muted {
-  color: var(--el-text-color-secondary);
+  color: var(--dy-text-2);
   font-size: 13px;
 }
 
@@ -56,203 +136,398 @@ body {
   font-family: 'Cascadia Code', 'Consolas', 'Courier New', monospace;
 }
 
-/* 本地视频网格 */
-.poster-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-  gap: 12px;
+.spin {
+  animation: dy-spin 0.9s linear infinite;
 }
 
-/* 远程视频 masonry */
+@keyframes dy-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* ---- Fast, subtle route fade ---- */
+.page-fade-enter-active {
+  transition: opacity 0.12s ease;
+}
+.page-fade-leave-active {
+  transition: opacity 0.08s ease;
+}
+.page-fade-enter-from,
+.page-fade-leave-to {
+  opacity: 0;
+}
+
+/* ---- Bottom selection bar slide ---- */
+.dock-slide-enter-active,
+.dock-slide-leave-active {
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+.dock-slide-enter-from,
+.dock-slide-leave-to {
+  opacity: 0;
+  transform: translate(-50%, 14px);
+}
+
+/* ---- Flat Status Dot ---- */
+.status-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.34);
+  flex-shrink: 0;
+}
+.status-dot.is-running {
+  background: var(--dy-green);
+}
+
+/* ---- Flat Selection Action Bar ---- */
+.floating-action-dock {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  transform: translateX(-50%);
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 10px 14px 10px 18px;
+  background: #252632;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 12px;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.52);
+  max-width: calc(100vw - 24px);
+}
+.dock-count {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--dy-text-1);
+  white-space: nowrap;
+}
+.dock-count-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 10px;
+  background: var(--dy-red);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+}
+.dock-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* ---- Empty State (flat Douyin style) ---- */
+.dy-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 80px 24px;
+  color: var(--dy-text-2);
+  text-align: center;
+}
+.dy-empty-icon {
+  color: rgba(255, 255, 255, 0.2);
+}
+.dy-empty-title {
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--dy-text-1);
+}
+.dy-empty-desc {
+  font-size: 13px;
+  color: var(--dy-text-3);
+}
+
+/* ---- Poster Grid (Douyin User Profile Works Grid) ---- */
+.poster-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(236px, 1fr));
+  gap: 16px;
+}
+@media (max-width: 640px) {
+  .poster-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+}
+
+/* ---- Waterfall Masonry (Douyin Discover Feed) ---- */
 .waterfall-masonry {
   column-count: 4;
-  column-gap: 12px;
+  column-gap: 16px;
 }
-@media (max-width: 1200px) {
-  .waterfall-masonry { column-count: 3; }
+@media (min-width: 1600px) {
+  .waterfall-masonry {
+    column-count: 5;
+  }
 }
-@media (max-width: 900px) {
-  .waterfall-masonry { column-count: 2; }
+@media (max-width: 1280px) {
+  .waterfall-masonry {
+    column-count: 3;
+  }
 }
-@media (max-width: 600px) {
-  .waterfall-masonry { column-count: 1; }
+@media (max-width: 760px) {
+  .waterfall-masonry {
+    column-count: 2;
+    column-gap: 10px;
+  }
 }
 .waterfall-masonry > * {
   break-inside: avoid;
-  margin-bottom: 12px;
+  margin-bottom: 20px;
   display: block;
 }
-
-/* 日志面板 */
-.log-panel pre {
-  margin: 0;
-  padding: 12px;
-  background: var(--el-fill-color-light);
-  border-radius: 4px;
-  font-size: 12px;
-  line-height: 1.5;
-  max-height: 320px;
-  overflow: auto;
-  white-space: pre-wrap;
-  word-break: break-all;
-  font-family: 'Cascadia Code', 'Consolas', monospace;
-}
-
-/* 海报卡片 */
-.poster-card {
-  border: 1px solid var(--el-border-color);
-  border-radius: 6px;
-  overflow: hidden;
-  background: var(--el-bg-color);
-  transition: border-color 0.2s;
-}
-.poster-card.selected {
-  border-color: var(--el-color-primary);
-  box-shadow: 0 0 0 2px var(--el-color-primary-light-8);
-}
-.poster-card-cover {
-  position: relative;
-  aspect-ratio: 16 / 9;
-  background: var(--el-fill-color-light);
-  cursor: pointer;
-  overflow: hidden;
-}
-.poster-card-cover img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  display: block;
-}
-.poster-card-cover .placeholder {
-  width: 100%;
-  height: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--el-text-color-placeholder);
-  font-size: 13px;
-}
-.poster-card-cover .play-overlay {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: rgba(0, 0, 0, 0.35);
-  color: #fff;
-  font-size: 32px;
-  opacity: 0;
-  transition: opacity 0.2s;
-}
-.poster-card-cover:hover .play-overlay {
-  opacity: 1;
-}
-.poster-card-cover .checkbox {
-  position: absolute;
-  top: 6px;
-  left: 6px;
-  background: rgba(255, 255, 255, 0.9);
-  border-radius: 3px;
-  padding: 2px;
-}
-.poster-card-body {
-  padding: 8px 10px;
-}
-.poster-card-title {
-  font-size: 12px;
-  font-weight: 500;
-  word-break: break-all;
-  line-height: 1.4;
-  margin-bottom: 6px;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
-.poster-card-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  margin-bottom: 8px;
-}
-
-/* 远程视频卡片 */
-.waterfall-card {
-  border: 1px solid var(--el-border-color);
-  border-radius: 6px;
-  overflow: hidden;
-  background: var(--el-bg-color);
-  transition: border-color 0.2s;
-}
-.waterfall-card.selected {
-  border-color: var(--el-color-primary);
-  box-shadow: 0 0 0 2px var(--el-color-primary-light-8);
-}
-.waterfall-card-cover {
-  position: relative;
-  cursor: pointer;
-  background: var(--el-fill-color-light);
-  overflow: hidden;
-}
-.waterfall-card-cover img {
-  width: 100%;
-  display: block;
-}
-.waterfall-card-cover .placeholder {
-  padding: 60px 0;
-  text-align: center;
-  color: var(--el-text-color-placeholder);
-  font-size: 13px;
-}
-.waterfall-card-cover .play-overlay {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: rgba(0, 0, 0, 0.35);
-  color: #fff;
-  font-size: 36px;
-  opacity: 0;
-  transition: opacity 0.2s;
-}
-.waterfall-card-cover:hover .play-overlay {
-  opacity: 1;
-}
-.waterfall-card-cover .checkbox {
-  position: absolute;
-  top: 6px;
-  left: 6px;
-  background: rgba(255, 255, 255, 0.9);
-  border-radius: 3px;
-  padding: 2px;
-}
-.waterfall-card-body {
-  padding: 8px 10px;
-}
-.waterfall-card-title {
-  font-size: 12px;
-  font-weight: 500;
-  word-break: break-all;
-  line-height: 1.4;
-  margin-bottom: 6px;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
-.waterfall-card-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-
-@media (max-width: 900px) {
-  .el-main.task-main {
-    overflow: auto;
+@media (max-width: 640px) {
+  .waterfall-masonry > * {
+    margin-bottom: 14px;
   }
+}
 
-  .app-container.task-container {
-    height: auto;
+/* ---- Flat Circular Selector Checkbox ---- */
+.media-check {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 4;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(255, 255, 255, 0.85);
+  background: rgba(0, 0, 0, 0.42);
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+.media-check:hover {
+  border-color: #fff;
+  background: rgba(0, 0, 0, 0.62);
+}
+.media-check.is-checked {
+  background: var(--dy-red);
+  border-color: var(--dy-red);
+}
+
+/* ---- Element Plus 1:1 Douyin Flat Overrides ---- */
+.el-button {
+  --el-button-bg-color: rgba(255, 255, 255, 0.08);
+  --el-button-border-color: transparent;
+  --el-button-text-color: rgba(255, 255, 255, 0.9);
+  --el-button-hover-bg-color: rgba(255, 255, 255, 0.14);
+  --el-button-hover-border-color: transparent;
+  --el-button-hover-text-color: #fff;
+  --el-button-active-bg-color: rgba(255, 255, 255, 0.18);
+  --el-button-active-border-color: transparent;
+  --el-button-disabled-bg-color: rgba(255, 255, 255, 0.04);
+  --el-button-disabled-border-color: transparent;
+  --el-button-disabled-text-color: rgba(255, 255, 255, 0.25);
+  font-weight: 500;
+  border-radius: 6px;
+  box-shadow: none !important;
+}
+
+.el-button > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.el-button .app-icon {
+  flex-shrink: 0;
+}
+
+.header-actions .el-button + .el-button,
+.hero-actions .el-button + .el-button,
+.dock-actions .el-button + .el-button,
+.dialog-footer .el-button + .el-button,
+.inline-control .el-button + .el-button,
+.bottom-pager .el-button + .el-button,
+.rank-bar-actions .el-button + .el-button {
+  margin-left: 0;
+}
+
+.floating-action-dock .el-button {
+  white-space: nowrap;
+}
+
+.el-button--primary {
+  --el-button-bg-color: var(--dy-red);
+  --el-button-border-color: var(--dy-red);
+  --el-button-text-color: #fff;
+  --el-button-hover-bg-color: var(--dy-red-hover);
+  --el-button-hover-border-color: var(--dy-red-hover);
+  --el-button-hover-text-color: #fff;
+  --el-button-active-bg-color: var(--dy-red-active);
+  --el-button-active-border-color: var(--dy-red-active);
+  --el-button-disabled-bg-color: rgba(254, 44, 85, 0.35);
+  --el-button-disabled-border-color: transparent;
+  --el-button-disabled-text-color: rgba(255, 255, 255, 0.55);
+}
+
+.el-button--danger {
+  --el-button-bg-color: rgba(254, 44, 85, 0.14);
+  --el-button-border-color: transparent;
+  --el-button-text-color: #fe2c55;
+  --el-button-hover-bg-color: var(--dy-red);
+  --el-button-hover-border-color: var(--dy-red);
+  --el-button-hover-text-color: #fff;
+  --el-button-disabled-bg-color: rgba(255, 255, 255, 0.04);
+  --el-button-disabled-border-color: transparent;
+  --el-button-disabled-text-color: rgba(255, 255, 255, 0.25);
+}
+
+.el-input__wrapper,
+.el-select__wrapper {
+  background-color: #161823 !important;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.12) inset !important;
+  border-radius: 6px !important;
+}
+.el-input__wrapper:hover,
+.el-select__wrapper:hover {
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.24) inset !important;
+}
+.el-input__wrapper.is-focus,
+.el-select__wrapper.is-focused {
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.42) inset !important;
+}
+
+.el-input-number__decrease,
+.el-input-number__increase {
+  background: rgba(255, 255, 255, 0.06) !important;
+  border-color: rgba(255, 255, 255, 0.1) !important;
+  color: var(--dy-text-2) !important;
+}
+
+.el-switch.is-checked .el-switch__core {
+  background-color: var(--dy-red) !important;
+  border-color: var(--dy-red) !important;
+}
+
+.el-dialog {
+  --el-dialog-bg-color: #252632;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 12px !important;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.6) !important;
+  overflow: hidden;
+}
+.el-dialog__header {
+  border-bottom: 1px solid var(--dy-line);
+  padding: 16px 20px !important;
+  margin-right: 0 !important;
+}
+.el-dialog__title {
+  font-size: 16px !important;
+  font-weight: 600 !important;
+  color: var(--dy-text-1) !important;
+}
+.el-dialog__body {
+  padding: 18px 20px !important;
+}
+.el-dialog__footer {
+  border-top: 1px solid var(--dy-line);
+  padding: 12px 20px !important;
+}
+.el-overlay {
+  background-color: rgba(0, 0, 0, 0.72) !important;
+}
+
+.el-select__popper.el-popper,
+.el-popper.is-light {
+  background: #252632 !important;
+  border: 1px solid rgba(255, 255, 255, 0.08) !important;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5) !important;
+  border-radius: 8px !important;
+}
+.el-select-dropdown__item.is-hovering,
+.el-select-dropdown__item:hover {
+  background: rgba(255, 255, 255, 0.08) !important;
+}
+.el-select-dropdown__item.is-selected {
+  color: #fff !important;
+  font-weight: 600;
+}
+
+.el-message-box {
+  background: #252632 !important;
+  border: 1px solid rgba(255, 255, 255, 0.08) !important;
+  border-radius: 12px !important;
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.6) !important;
+}
+
+.el-pagination {
+  --el-pagination-bg-color: rgba(255, 255, 255, 0.06);
+  --el-pagination-button-color: var(--dy-text-2);
+  --el-pagination-hover-color: #fff;
+  --el-pagination-button-disabled-bg-color: rgba(255, 255, 255, 0.03);
+  gap: 4px;
+}
+.el-pagination .el-pager li {
+  border-radius: 6px;
+  min-width: 32px;
+  height: 32px;
+  line-height: 32px;
+  background: rgba(255, 255, 255, 0.06);
+  margin: 0 2px;
+}
+.el-pagination .el-pager li.is-active {
+  background: var(--dy-red) !important;
+  color: #fff !important;
+  font-weight: 600;
+}
+.el-pagination .btn-prev,
+.el-pagination .btn-next {
+  border-radius: 6px;
+  min-width: 32px;
+  height: 32px;
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.el-loading-mask {
+  background-color: rgba(22, 24, 35, 0.72) !important;
+}
+.el-loading-spinner .path {
+  stroke: var(--dy-red) !important;
+}
+
+.el-upload-dragger {
+  background: #161823 !important;
+  border: 1px dashed rgba(255, 255, 255, 0.2) !important;
+  border-radius: 8px !important;
+}
+.el-upload-dragger:hover,
+.el-upload-dragger.is-dragover {
+  border-color: var(--dy-red) !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+@media (max-width: 640px) {
+  .floating-action-dock {
+    bottom: calc(var(--dy-bottomnav-h) + 12px);
+    padding: 8px 10px 8px 12px;
+    gap: 10px;
   }
 }

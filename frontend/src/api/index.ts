@@ -16,7 +16,19 @@ http.interceptors.response.use(
 
 export default http
 
+// ===== Constants =====
+
+export const ROOT_FOLDER_TOKEN = '__root__'
+
 // ===== Config / Status =====
+
+export interface ExtraRule {
+  range: string
+  max_downloads: number
+  enabled: boolean
+}
+
+export type ArchiveMode = 'flat' | 'date' | 'author'
 
 export interface AppConfig {
   download_root: string
@@ -27,6 +39,9 @@ export interface AppConfig {
   max_daily_downloads: number
   ranking_range: string
   waterfall_per_page: number
+  archive_mode: ArchiveMode
+  min_duration_seconds: number
+  extra_rules: ExtraRule[]
   open_api_key: string
 }
 
@@ -38,18 +53,32 @@ export interface SaveConfigPayload {
   schedule_cron: string
   max_daily_downloads: number
   ranking_range: string
+  archive_mode: ArchiveMode
+  min_duration_seconds: number
+  extra_rules: ExtraRule[]
   open_api_key: string
+}
+
+export interface DownloadProgress {
+  total: number
+  done: number
+  success: number
+  skipped: number
+  failed: number
+  current: string
 }
 
 export interface RuntimeState {
   is_running: boolean
   last_run_time: string | null
   last_result: string
+  progress?: DownloadProgress
 }
 
 export interface StatusResponse {
   ok: boolean
   state: RuntimeState
+  next_run_time?: string | null
   logs: string[]
   config: AppConfig
 }
@@ -64,6 +93,7 @@ export interface ProbeResult {
 
 export interface CheckProxyResponse {
   ok: boolean
+  mode?: 'proxy' | 'direct'
   proxy: ProbeResult
 }
 
@@ -98,12 +128,27 @@ export interface PosterItem {
   video: string
   thumb: string | null
   size: number
+  mtime?: number
   folder: string
   thumbnail_url: string | null
   video_url: string
+  tweet_url?: string | null
+  tweet_account?: string | null
+  author_url?: string | null
+  url_cd?: string | null
+  meta_title?: string | null
+  duration?: number | null
+  posted_at?: string | null
+  comment_count?: number | null
 }
 
-export type PosterSort = 'time_desc' | 'time_asc' | 'size_desc' | 'size_asc'
+export type PosterSort =
+  | 'time_desc'
+  | 'time_asc'
+  | 'name_desc'
+  | 'name_asc'
+  | 'size_desc'
+  | 'size_asc'
 
 export interface PosterPagination {
   page: number
@@ -121,11 +166,14 @@ export interface PosterResponse {
 }
 
 export const posterApi = {
-  list: (params: { folder?: string; page?: number; page_size?: number; sort?: PosterSort } = {}) =>
+  list: (
+    params: { folder?: string; q?: string; page?: number; page_size?: number; sort?: PosterSort } = {}
+  ) =>
     http
       .get<PosterResponse>('/api/poster', {
         params: {
           folder: params.folder || undefined,
+          q: params.q?.trim() || undefined,
           page: params.page ?? 1,
           page_size: params.page_size ?? 20,
           sort: params.sort ?? 'time_desc',
@@ -147,6 +195,13 @@ export const posterApi = {
 
 // ===== Waterfall =====
 
+export interface CategoryItem {
+  slug: string
+  label: string
+}
+
+export type AuthorRelation = 'follow' | 'block' | null
+
 export interface WaterfallItem {
   id: string
   url: string
@@ -155,24 +210,127 @@ export interface WaterfallItem {
   title: string
   pv: number | null
   favorite_count: number | null
+  duration?: number | null
+  posted_at?: string | null
+  comment_count?: number | null
   tweet_url: string | null
+  tweet_account?: string | null
+  author_url?: string | null
+  url_cd?: string | null
+  downloaded?: boolean
+  deleted_before?: boolean
+  ignored?: boolean
+  author_relation?: AuthorRelation
+}
+
+export interface SourceLinksResponse {
+  ok: boolean
+  tweet_url: string
+  tweet_account: string
+  author_url: string
+  error?: string
 }
 
 export interface WaterfallResponse {
   ok: boolean
   items: WaterfallItem[]
+  categories?: CategoryItem[]
   config: { per_page: number }
   pagination: { page: number; per_page: number; has_next: boolean }
 }
 
 export const waterfallApi = {
-  list: (params: { page?: number; range?: string }) =>
-    http.get<WaterfallResponse>('/api/waterfall', { params }).then((r) => r.data),
-  download: (items: WaterfallItem[]) =>
+  list: (params: { page?: number; range?: string; category?: string; sort?: string }) =>
+    http
+      .get<WaterfallResponse>('/api/waterfall', {
+        params: {
+          page: params.page ?? 1,
+          range: params.range || undefined,
+          category: params.category || undefined,
+          sort: params.sort || undefined,
+        },
+      })
+      .then((r) => r.data),
+  getSource: (url_cd: string) =>
+    http.get<SourceLinksResponse>('/api/waterfall/source', { params: { url_cd } }).then((r) => r.data),
+  download: (items: WaterfallItem[], force = false) =>
     http
       .post<{ ok: boolean; success: number; skipped: number; failed: number; error?: string }>(
         '/api/waterfall/download',
-        { items }
+        { items, force }
+      )
+      .then((r) => r.data),
+}
+
+// ===== History & Authors =====
+
+export interface AuthorRecord {
+  handle: string
+  display_handle: string
+  relation: 'follow' | 'block'
+  note: string
+  created_at: string
+}
+
+export interface HistoryItem {
+  id: string
+  status: 'downloaded' | 'deleted' | 'ignored'
+  title: string
+  tweet_url: string
+  tweet_account: string
+  author_url: string
+  url_cd: string
+  file_path: string
+  duration: number | null
+  pv: number | null
+  favorite: number | null
+  posted_at: string
+  created_at: string
+  updated_at: string
+}
+
+export interface HistoryStats {
+  downloaded: number
+  deleted: number
+  ignored: number
+  followed_authors: number
+  blocked_authors: number
+}
+
+export const historyApi = {
+  stats: () => http.get<{ ok: boolean; stats: HistoryStats }>('/api/history/stats').then((r) => r.data),
+  list: (params: { status?: string; page?: number; page_size?: number } = {}) =>
+    http
+      .get<{ ok: boolean; items: HistoryItem[]; pagination: { page: number; page_size: number; total: number } }>(
+        '/api/history',
+        { params }
+      )
+      .then((r) => r.data),
+  remove: (video_id: string) =>
+    http.delete<{ ok: boolean; removed: boolean }>(`/api/history/${encodeURIComponent(video_id)}`).then((r) => r.data),
+  setIgnored: (payload: {
+    id: string
+    ignored: boolean
+    title?: string
+    tweet_url?: string | null
+    tweet_account?: string | null
+    author_url?: string | null
+    url_cd?: string | null
+    duration?: number | null
+    pv?: number | null
+    favorite?: number | null
+    posted_at?: string | null
+  }) => http.post<{ ok: boolean; ignored: boolean }>('/api/history/ignore', payload).then((r) => r.data),
+}
+
+export const authorsApi = {
+  list: () =>
+    http.get<{ ok: boolean; follows: AuthorRecord[]; blocks: AuthorRecord[] }>('/api/authors').then((r) => r.data),
+  set: (handle: string, relation: 'follow' | 'block' | 'none', note = '') =>
+    http
+      .post<{ ok: boolean; author: AuthorRecord | null; follows: AuthorRecord[]; blocks: AuthorRecord[] }>(
+        '/api/authors',
+        { handle, relation, note }
       )
       .then((r) => r.data),
 }

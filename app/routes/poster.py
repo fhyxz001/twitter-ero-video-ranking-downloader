@@ -12,6 +12,7 @@ from app.config import (
     get_current_config,
     resolve_poster_root,
 )
+from app.history import record_video_status
 from app.logging_utils import append_log
 from app.poster import (
     POSTER_MAX_PAGE_SIZE,
@@ -37,20 +38,33 @@ class PosterDeleteRequest(BaseModel):
 @router.get("/api/poster")
 def api_poster_all(
     folder: Optional[str] = None,
+    q: Optional[str] = None,
     page: int = 1,
     page_size: int = 20,
     sort: str = "time_desc",
 ):
     cfg = get_current_config()
     root = resolve_poster_root(cfg)
-    if folder is not None and resolve_media_folder(root, folder) is None:
+    folder_param = folder if folder else None
+    if folder_param is not None and resolve_media_folder(root, folder_param) is None:
         return JSONResponse({"ok": False, "error": "无效文件夹"}, status_code=400)
 
     safe_page = max(1, int(page))
     safe_page_size = min(max(1, int(page_size)), POSTER_MAX_PAGE_SIZE)
     sort_key = sort if sort in SORT_OPTIONS else "time_desc"
 
-    all_items = _collect_poster_items(root, folder=folder)
+    all_items = _collect_poster_items(root, folder=folder_param)
+    keyword = str(q or "").strip().lower()
+    if keyword:
+        all_items = [
+            item
+            for item in all_items
+            if keyword in str(item.get("video", "")).lower()
+            or keyword in str(item.get("stem", "")).lower()
+            or keyword in str(item.get("folder", "")).lower()
+            or keyword in str(item.get("tweet_account") or "").lower()
+            or keyword in str(item.get("meta_title") or "").lower()
+        ]
     ordered = sort_poster_items(all_items, sort_key)
     total = len(ordered)
     start = (safe_page - 1) * safe_page_size
@@ -58,7 +72,7 @@ def api_poster_all(
 
     return JSONResponse({
         "ok": True,
-        "folder": folder,
+        "folder": folder_param,
         "folders": _media_folders(root),
         "items": page_items,
         "pagination": {
@@ -139,6 +153,12 @@ def api_delete(body: PosterDeleteRequest):
             if p.stem == stem_str and p.suffix.lower() in POSTER_VIDEO_EXTS | IMAGE_EXTS:
                 p.unlink(missing_ok=True)
                 deleted.append(p.name)
+        meta_file = directory / f"{stem_str}.meta.json"
+        if meta_file.is_file():
+            meta_file.unlink(missing_ok=True)
+            deleted.append(meta_file.name)
+        # 在 SQLite 中记为已删除，避免后续定时任务重复下载回来
+        record_video_status(stem_str, "deleted")
     invalidate_scan_cache()
     if deleted:
         append_log(f"已删除 {len(deleted)} 个文件（{folder or '根目录'}）")

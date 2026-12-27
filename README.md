@@ -24,8 +24,8 @@
 | `schedule_cron` | 定时执行 cron 表达式（5 位） | `0 3 * * *` |
 | `max_daily_downloads` | 每次执行最大下载数量 | `10` |
 | `ranking_range` | 榜单范围：`daily` 日榜 / `weekly` 周榜 / `monthly` 月榜 / `all` 总榜 | `daily` |
-| `waterfall_per_page` | 远程视频每页展示数量，可选 `10/20/30/50/100` | `10` |
-| `open_api_key` | 对外开放下载接口的 key，留空则该接口关闭 | `912bdbc4a3354d5d86843309e3bc52b7` |
+| `waterfall_per_page` | 远程视频每页展示数量，可选 `10/20/30/50/100` | `30` |
+| `open_api_key` | 对外开放下载接口的 key，留空则该接口关闭（可在设置页一键生成） | 空 |
 
 > 配置采用白名单制：仅保留上述键，历史版本遗留的其他键会在下次保存时自动清除。
 

@@ -22,6 +22,9 @@ downloads/
 # Runtime caches
 .thumb_cache/
 .rank_poster_cache/
+history.db
+history.db-wal
+history.db-shm
 
 # Local IDE
 .vscode/

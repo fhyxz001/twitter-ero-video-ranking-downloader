@@ -6,7 +6,11 @@ import AppLayout from '@/layouts/AppLayout.vue'
 <template>
   <el-config-provider :locale="zhCn">
     <AppLayout>
-      <RouterView />
+      <RouterView v-slot="{ Component }">
+        <Transition name="page-fade" mode="out-in">
+          <component :is="Component" />
+        </Transition>
+      </RouterView>
     </AppLayout>
   </el-config-provider>
 </template>

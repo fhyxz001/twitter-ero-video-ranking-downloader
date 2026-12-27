@@ -27,6 +27,33 @@ RANKING_RANGE_PARAMS = {
     "all": "all",
 }
 RANKING_RANGE_OPTIONS = list(RANKING_RANGE_PARAMS.keys())
+
+# 通过 Next.js SSR 页面解析的新发现 tab（宝藏发掘 / 飙升 / 随机）
+# 远程视频页支持全部档位；定时任务与排行海报仍保持日/周/月/总榜兼容。
+SSR_TAB_PATHS = {
+    "treasure": "/zh-CN/treasure",
+    "trending": "/zh-CN/trending",
+    "random": "/zh-CN/random",
+}
+SSR_TAB_DEFAULT_PARAMS = {
+    "treasure": {"sort": "favorite"},
+    "trending": {},
+    "random": {},
+}
+WATERFALL_RANGE_OPTIONS = RANKING_RANGE_OPTIONS + list(SSR_TAB_PATHS.keys())
+WATERFALL_SORT_OPTIONS = {"pv", "favorite"}
+# 来自站点实际导航栏 /zh-CN/category/* 的分类 slug
+WATERFALL_CATEGORIES = [
+    {"slug": "", "label": "全部分类"},
+    {"slug": "beautiful-girl", "label": "美少女"},
+    {"slug": "kyonyu", "label": "巨乳"},
+    {"slug": "shaved", "label": "白虎"},
+    {"slug": "anime", "label": "动漫"},
+    {"slug": "lolita", "label": "萝莉"},
+    {"slug": "gay", "label": "Gay"},
+]
+ALLOWED_CATEGORY_SLUGS = {c["slug"] for c in WATERFALL_CATEGORIES}
+ARCHIVE_MODES = {"flat", "date", "author"}
 REQUEST_TIMEOUT = 30
 ALLOWED_WATERFALL_PAGE_SIZES = {10, 20, 30, 50, 100}
 
@@ -44,9 +71,15 @@ DEFAULT_CONFIG: Dict[str, object] = {
     "schedule_cron": "0 3 * * *",
     "max_daily_downloads": 10,
     "ranking_range": "daily",
-    "waterfall_per_page": 10,
-    # 对外开放下载接口的 key，留空表示该接口未启用
-    "open_api_key": "912bdbc4a3354d5d86843309e3bc52b7",
+    "waterfall_per_page": 30,
+    # 下载归档方式：flat 平铺 / date 按日期子目录 / author 按作者子目录
+    "archive_mode": "flat",
+    # 自动下载过滤最短时长（秒，0 表示不限制）
+    "min_duration_seconds": 0,
+    # 附加定时下载规则列表：[{ "range": "trending", "max_downloads": 5, "enabled": true }]
+    "extra_rules": [],
+    # 对外开放下载接口的 key，留空表示该接口未启用（默认关闭更安全）
+    "open_api_key": "",
 }
 CONFIG_KEYS = tuple(DEFAULT_CONFIG.keys())
 
@@ -93,10 +126,42 @@ def validate_config(raw: Dict[str, object]) -> Dict[str, object]:
         ranking_range = "daily"
     cfg["ranking_range"] = ranking_range
 
-    waterfall_per_page = int(cfg.get("waterfall_per_page", 10))
+    waterfall_per_page = int(cfg.get("waterfall_per_page", 30))
     if waterfall_per_page not in ALLOWED_WATERFALL_PAGE_SIZES:
-        waterfall_per_page = 10
+        waterfall_per_page = 30
     cfg["waterfall_per_page"] = waterfall_per_page
+
+    archive_mode = str(cfg.get("archive_mode", "flat") or "flat").strip().lower()
+    if archive_mode not in ARCHIVE_MODES:
+        archive_mode = "flat"
+    cfg["archive_mode"] = archive_mode
+
+    try:
+        min_dur = max(0, min(3600, int(cfg.get("min_duration_seconds", 0) or 0)))
+    except (ValueError, TypeError):
+        min_dur = 0
+    cfg["min_duration_seconds"] = min_dur
+
+    raw_rules = cfg.get("extra_rules", [])
+    clean_rules = []
+    allowed_rule_ranges = set(RANKING_RANGE_OPTIONS) | {"treasure", "trending"}
+    if isinstance(raw_rules, list):
+        for r in raw_rules[:5]:
+            if not isinstance(r, dict):
+                continue
+            rng = str(r.get("range", "")).strip()
+            if rng not in allowed_rule_ranges:
+                continue
+            try:
+                cnt = max(1, min(100, int(r.get("max_downloads", 5) or 5)))
+            except (ValueError, TypeError):
+                cnt = 5
+            clean_rules.append({
+                "range": rng,
+                "max_downloads": cnt,
+                "enabled": parse_bool(r.get("enabled", True)),
+            })
+    cfg["extra_rules"] = clean_rules
 
     cfg["open_api_key"] = str(cfg.get("open_api_key", "") or "").strip()
 

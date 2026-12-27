@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { onBeforeUnmount, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { posterApi, type PosterItem } from '@/api'
+import AppIcon from '@/components/AppIcon.vue'
 
 const props = defineProps<{
   modelValue: boolean
@@ -13,7 +14,15 @@ const emit = defineEmits<{
 }>()
 
 const file = ref<File | null>(null)
+const previewUrl = ref<string>('')
 const saving = ref(false)
+
+function revokePreview() {
+  if (previewUrl.value) {
+    URL.revokeObjectURL(previewUrl.value)
+    previewUrl.value = ''
+  }
+}
 
 watch(
   () => props.modelValue,
@@ -21,12 +30,23 @@ watch(
     if (!open) {
       file.value = null
       saving.value = false
+      revokePreview()
     }
   }
 )
 
-function onFileChange(uploadFile: { raw: File }) {
+onBeforeUnmount(revokePreview)
+
+function onFileChange(uploadFile: { raw?: File }) {
+  if (!uploadFile.raw) return
+  revokePreview()
   file.value = uploadFile.raw
+  previewUrl.value = URL.createObjectURL(uploadFile.raw)
+}
+
+function onFileRemove() {
+  file.value = null
+  revokePreview()
 }
 
 async function submit() {
@@ -60,26 +80,129 @@ function close() {
   <el-dialog
     :model-value="modelValue"
     title="替换封面"
-    width="420px"
+    width="min(460px, 94vw)"
+    align-center
     @update:model-value="(v: boolean) => emit('update:modelValue', v)"
   >
-    <div v-if="item" class="muted" style="margin-bottom: 12px;">
+    <div v-if="item" class="cover-target">
       {{ item.folder || '根目录' }} · {{ item.video }}
     </div>
+
+    <div v-if="item && (item.thumbnail_url || previewUrl)" class="compare-grid">
+      <div class="compare-box">
+        <div class="compare-label">当前封面</div>
+        <div class="compare-frame">
+          <img v-if="item.thumbnail_url" :src="item.thumbnail_url" alt="当前封面" />
+          <div v-else class="compare-empty">无封面</div>
+        </div>
+      </div>
+      <div class="compare-box">
+        <div class="compare-label">新封面预览</div>
+        <div class="compare-frame">
+          <img v-if="previewUrl" :src="previewUrl" alt="新封面预览" />
+          <div v-else class="compare-empty">待选择</div>
+        </div>
+      </div>
+    </div>
+
     <el-upload
+      drag
       :auto-upload="false"
       :show-file-list="true"
       :limit="1"
       accept="image/*"
       :on-change="onFileChange"
+      :on-remove="onFileRemove"
+      class="cover-uploader"
     >
-      <el-button>选择图片</el-button>
+      <div class="upload-inner">
+        <AppIcon name="upload" :size="22" class="upload-icon" />
+        <div class="upload-text">拖拽图片到此处，或 <span>点击选择</span></div>
+        <div class="upload-hint">支持 JPG / PNG / WebP</div>
+      </div>
     </el-upload>
+
     <template #footer>
-      <div style="text-align: right;">
+      <div class="dialog-footer">
         <el-button @click="close">取消</el-button>
-        <el-button type="primary" :loading="saving" @click="submit">确认替换</el-button>
+        <el-button type="primary" :loading="saving" :disabled="!file" @click="submit">
+          确认替换
+        </el-button>
       </div>
     </template>
   </el-dialog>
 </template>
+
+<style scoped>
+.cover-target {
+  font-size: 12px;
+  color: var(--dy-text-2);
+  margin-bottom: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.compare-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.compare-label {
+  font-size: 12px;
+  color: var(--dy-text-2);
+  margin-bottom: 6px;
+}
+.compare-frame {
+  aspect-ratio: 16 / 10;
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--dy-bg);
+}
+.compare-frame img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.compare-empty {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  color: var(--dy-text-3);
+}
+
+.cover-uploader :deep(.el-upload-dragger) {
+  padding: 20px 16px;
+}
+.upload-inner {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+.upload-icon {
+  color: var(--dy-text-2);
+}
+.upload-text {
+  font-size: 13px;
+  color: var(--dy-text-2);
+}
+.upload-text span {
+  color: var(--dy-red);
+}
+.upload-hint {
+  font-size: 11px;
+  color: var(--dy-text-3);
+}
+
+.dialog-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+</style>

@@ -5,6 +5,7 @@
 - 缩略图缓存：WebP 文件，按源图 mtime 哈希命名。
 """
 import hashlib
+import json
 import time
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -17,12 +18,13 @@ from app.paths import APP_DIR
 
 POSTER_SCAN_TTL = 60.0  # 秒
 POSTER_MAX_PAGE_SIZE = 100
+ROOT_FOLDER_TOKEN = "__root__"
 
 _poster_scan_cache: Dict[str, Tuple[float, dict]] = {}
 _poster_folders_cache: Dict[str, Tuple[float, List[dict]]] = {}
 
 THUMB_CACHE_DIR = APP_DIR / ".thumb_cache"
-THUMB_SIZE = (320, 180)  # 16:9, 2x 显示密度
+THUMB_MAX_EDGE = 480  # 按长边等比缩放，兼顾横屏与竖屏封面清晰度
 
 # ── 扫描缓存 ──
 
@@ -74,7 +76,7 @@ def resolve_media_folder(root: Path, folder: str) -> Optional[Path]:
     非法（含路径分隔符、.. 或越权、非目录）时返回 None。
     """
     folder = str(folder or "").strip()
-    if not folder:
+    if not folder or folder == ROOT_FOLDER_TOKEN:
         return root
     if "/" in folder or "\\" in folder or folder in {".", ".."}:
         return None
@@ -117,6 +119,17 @@ def _media_folders(download_root: Path) -> List[dict]:
     return folders
 
 
+def _read_sidecar_meta(directory: Path, stem: str) -> dict:
+    meta_path = directory / f"{stem}.meta.json"
+    if not meta_path.is_file():
+        return {}
+    try:
+        data = json.loads(meta_path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError, ValueError):
+        return {}
+
+
 def _list_folder_items(directory: Path) -> List[dict]:
     items = []
     if not directory.exists():
@@ -125,13 +138,24 @@ def _list_folder_items(directory: Path) -> List[dict]:
     thumbs = {p.stem: p for p in directory.iterdir() if p.is_file() and p.suffix.lower() in IMAGE_EXTS}
     for stem, vp in videos.items():
         tp = thumbs.get(stem)
+        st = vp.stat()
+        meta = _read_sidecar_meta(directory, stem)
         items.append({
             "stem": stem,
             "video": vp.name,
             "thumb": tp.name if tp else None,
-            "size": vp.stat().st_size,
+            "size": st.st_size,
+            "mtime": st.st_mtime,
+            "tweet_url": str(meta.get("tweet_url") or "").strip() or None,
+            "tweet_account": str(meta.get("tweet_account") or "").strip() or None,
+            "author_url": str(meta.get("author_url") or "").strip() or None,
+            "url_cd": str(meta.get("url_cd") or "").strip() or None,
+            "meta_title": str(meta.get("title") or "").strip() or None,
+            "duration": meta.get("duration"),
+            "posted_at": str(meta.get("posted_at") or "").strip() or None,
+            "comment_count": meta.get("comment_count"),
         })
-    items.sort(key=lambda x: x["stem"])
+    items.sort(key=lambda x: x.get("mtime", 0), reverse=True)
     return items
 
 
@@ -164,7 +188,9 @@ def _get_or_create_thumb(source_path: Path) -> Path:
     """生成或返回缓存的 WebP 缩略图。"""
     THUMB_CACHE_DIR.mkdir(exist_ok=True)
     try:
-        key = hashlib.md5(f"{source_path.stat().st_mtime_ns}::{source_path}".encode()).hexdigest()[:16]
+        key = hashlib.md5(
+            f"v2_{THUMB_MAX_EDGE}::{source_path.stat().st_mtime_ns}::{source_path}".encode()
+        ).hexdigest()[:16]
     except OSError:
         return source_path
     cache_file = THUMB_CACHE_DIR / f"{key}.webp"
@@ -172,11 +198,11 @@ def _get_or_create_thumb(source_path: Path) -> Path:
         return cache_file
     try:
         img = Image.open(source_path)
-        img.thumbnail(THUMB_SIZE, Image.LANCZOS)
+        img.thumbnail((THUMB_MAX_EDGE, THUMB_MAX_EDGE), Image.LANCZOS)
         # 转为 RGB（处理 RGBA/P 模式）
         if img.mode in ("RGBA", "P"):
             img = img.convert("RGB")
-        img.save(cache_file, "WEBP", quality=80)
+        img.save(cache_file, "WEBP", quality=82)
     except Exception:
         # 生成失败返回原图
         return source_path
@@ -207,6 +233,8 @@ def _collect_poster_items(download_root: Path, folder: Optional[str] = None) -> 
 
     if folder is None:
         folder_names = [f["folder"] for f in _media_folders(download_root)]
+    elif folder == ROOT_FOLDER_TOKEN:
+        folder_names = [""]
     else:
         folder_names = [folder]
     items: List[dict] = []
@@ -222,14 +250,18 @@ def _collect_poster_items(download_root: Path, folder: Optional[str] = None) -> 
     return items
 
 
-SORT_OPTIONS = {"time_desc", "time_asc", "size_desc", "size_asc"}
+SORT_OPTIONS = {"time_desc", "time_asc", "name_desc", "name_asc", "size_desc", "size_asc"}
 
 
 def sort_poster_items(items: List[dict], sort: str) -> List[dict]:
-    """按前端同名的排序键排序。"""
+    """按修改时间 / 文件名 / 大小排序。"""
     if sort == "time_asc":
-        return sorted(items, key=lambda x: x["stem"])
+        return sorted(items, key=lambda x: (x.get("mtime", 0), x["stem"]))
     if sort == "time_desc":
+        return sorted(items, key=lambda x: (x.get("mtime", 0), x["stem"]), reverse=True)
+    if sort == "name_asc":
+        return sorted(items, key=lambda x: x["stem"])
+    if sort == "name_desc":
         return sorted(items, key=lambda x: x["stem"], reverse=True)
     if sort == "size_asc":
         return sorted(items, key=lambda x: x["size"])

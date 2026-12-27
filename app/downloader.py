@@ -1,4 +1,5 @@
 """下载任务、失败重试与定时调度。"""
+import json
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -17,6 +18,7 @@ from app.config import (
     get_current_config,
     resolve_download_root,
 )
+from app.history import get_author_sets, get_status_map, normalize_handle, record_video_status
 from app.logging_utils import append_log
 from app.media_api import fetch_pektino_media
 
@@ -31,7 +33,40 @@ runtime_state = {
     "is_running": False,
     "last_run_time": None,
     "last_result": "尚未执行",
+    "progress": {
+        "total": 0,
+        "done": 0,
+        "success": 0,
+        "skipped": 0,
+        "failed": 0,
+        "current": "",
+    },
 }
+
+
+def _set_progress(
+    *,
+    total: Optional[int] = None,
+    done: Optional[int] = None,
+    success: Optional[int] = None,
+    skipped: Optional[int] = None,
+    failed: Optional[int] = None,
+    current: Optional[str] = None,
+) -> None:
+    prog = dict(runtime_state["progress"])
+    if total is not None:
+        prog["total"] = total
+    if done is not None:
+        prog["done"] = done
+    if success is not None:
+        prog["success"] = success
+    if skipped is not None:
+        prog["skipped"] = skipped
+    if failed is not None:
+        prog["failed"] = failed
+    if current is not None:
+        prog["current"] = current
+    runtime_state["progress"] = prog
 
 
 def build_proxies(proxy: str) -> Optional[Dict[str, str]]:
@@ -85,6 +120,57 @@ def _cleanup_partial(target_path: Path) -> None:
             pass
 
 
+def _resolve_item_dir(target_dir: Path, archive_mode: str, meta: Optional[dict]) -> Path:
+    """根据归档策略（flat / date / author）确定单条视频的保存目录。"""
+    if archive_mode == "date":
+        return target_dir / datetime.now().strftime("%Y-%m-%d")
+    if archive_mode == "author":
+        raw_author = str((meta or {}).get("tweet_account") or "").strip().lstrip("@")
+        safe = "".join(c for c in raw_author if c.isalnum() or c in "_-")
+        return target_dir / (safe or "unknown")
+    return target_dir
+
+
+def _invalidate_poster_cache() -> None:
+    try:
+        from app.poster import invalidate_scan_cache
+        invalidate_scan_cache()
+    except Exception:
+        pass
+
+
+def _write_sidecar_meta(target_dir: Path, video_id: str, meta: Optional[dict]) -> None:
+    """将原帖/作者等来源元数据写入同名 .meta.json，失败仅记警告。"""
+    if not meta:
+        return
+    clean = {
+        "id": video_id,
+        "title": str(meta.get("title") or "").strip(),
+        "tweet_url": str(meta.get("tweet_url") or "").strip(),
+        "tweet_account": str(meta.get("tweet_account") or "").strip(),
+        "author_url": str(meta.get("author_url") or "").strip(),
+        "url_cd": str(meta.get("url_cd") or "").strip(),
+        "duration": meta.get("duration"),
+        "posted_at": str(meta.get("posted_at") or "").strip(),
+        "comment_count": meta.get("comment_count"),
+        "pv": meta.get("pv"),
+        "favorite": meta.get("favorite"),
+    }
+    if not any(clean[k] for k in ("tweet_url", "tweet_account", "author_url", "url_cd", "posted_at", "duration")):
+        return
+    meta_path = target_dir / f"{video_id}.meta.json"
+    tmp_path = target_dir / f"{video_id}.meta.json.tmp"
+    try:
+        tmp_path.write_text(json.dumps(clean, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp_path.replace(meta_path)
+    except OSError as exc:
+        append_log(f"警告：写入元数据失败（{meta_path.name}）：{exc}")
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def _download_one(
     session: requests.Session,
     video_id: str,
@@ -92,21 +178,44 @@ def _download_one(
     thumbnail_url: str,
     target_dir: Path,
     proxies: Optional[Dict[str, str]],
+    meta: Optional[dict] = None,
 ) -> bool:
+    target_dir.mkdir(parents=True, exist_ok=True)
     video_ext = get_file_ext_from_url(video_url, ".mp4")
     thumb_ext = get_file_ext_from_url(thumbnail_url, ".jpg") if thumbnail_url else ".jpg"
     video_path = target_dir / f"{video_id}{video_ext}"
     thumb_path = target_dir / f"{video_id}{thumb_ext}"
 
     ok_video, _ = download_binary(session, video_url, video_path, proxies)
-    ok_thumb = True
-    if ok_video and thumbnail_url:
-        ok_thumb, _ = download_binary(session, thumbnail_url, thumb_path, proxies, attempts=1)
+    if not ok_video:
+        return False
 
-    if ok_video and ok_thumb:
-        append_log(f"下载完成：{target_dir.name}/{video_path.name}")
-        return True
-    return False
+    if thumbnail_url:
+        ok_thumb, thumb_err = download_binary(
+            session, thumbnail_url, thumb_path, proxies, attempts=1
+        )
+        if not ok_thumb:
+            append_log(
+                f"警告：封面下载失败，视频已保留：{target_dir.name}/{video_path.name}（{thumb_err}）"
+            )
+
+    _write_sidecar_meta(target_dir, video_id, meta)
+    record_video_status(
+        video_id,
+        "downloaded",
+        title=str((meta or {}).get("title") or ""),
+        tweet_url=str((meta or {}).get("tweet_url") or ""),
+        tweet_account=str((meta or {}).get("tweet_account") or ""),
+        author_url=str((meta or {}).get("author_url") or ""),
+        url_cd=str((meta or {}).get("url_cd") or ""),
+        file_path=str(video_path),
+        duration=(meta or {}).get("duration"),
+        pv=(meta or {}).get("pv"),
+        favorite=(meta or {}).get("favorite"),
+        posted_at=str((meta or {}).get("posted_at") or ""),
+    )
+    append_log(f"下载完成：{target_dir.name}/{video_path.name}")
+    return True
 
 
 def download_items(
@@ -115,13 +224,21 @@ def download_items(
     target_dir: Path,
     max_count: int,
     proxies: Optional[Dict[str, str]],
+    track_progress: bool = False,
+    archive_mode: str = "flat",
+    min_duration_seconds: int = 0,
+    respect_history: bool = True,
 ) -> Tuple[int, int, int]:
-    """并行下载列表中的视频（先去重筛选，再并发下载），返回 (success, skip, fail)。"""
+    """并行下载列表中的视频（先去重/历史/黑名单/时长筛选，再并发下载），返回 (success, skip, fail)。"""
     success_count = 0
     skip_count = 0
     fail_count = 0
 
-    candidates: List[Tuple[str, str, str]] = []
+    item_ids = [str(it.get("id", "")).strip() for it in items if isinstance(it, dict)]
+    history_map = get_status_map(item_ids) if respect_history else {}
+    _follows, blocked_authors = get_author_sets() if respect_history else (set(), set())
+
+    candidates: List[Tuple[str, str, str, dict, Path]] = []
     for item in items:
         if len(candidates) >= max_count:
             break
@@ -141,13 +258,45 @@ def download_items(
             append_log(f"条目 {video_id} 缺少 url，已跳过")
             continue
 
-        # 以 id 命名，去重只检查目标文件夹内是否已存在同 id 的视频文件。
-        if any((target_dir / f"{video_id}{ext}").exists() for ext in VIDEO_EXTS):
+        if respect_history:
+            hist_status = history_map.get(video_id)
+            if hist_status in {"downloaded", "deleted", "ignored"}:
+                skip_count += 1
+                append_log(f"id {video_id} 已在历史记录中（{hist_status}），跳过")
+                continue
+
+            author_handle = normalize_handle(item.get("tweet_account"))
+            if author_handle and author_handle in blocked_authors:
+                skip_count += 1
+                append_log(f"id {video_id} 作者 @{author_handle} 已屏蔽，跳过")
+                continue
+
+        if min_duration_seconds > 0:
+            dur = item.get("duration")
+            if isinstance(dur, (int, float)) and 0 < dur < min_duration_seconds:
+                skip_count += 1
+                append_log(f"id {video_id} 时长 {dur}s < {min_duration_seconds}s，跳过")
+                continue
+
+        dest_dir = _resolve_item_dir(target_dir, archive_mode, item)
+        if any((dest_dir / f"{video_id}{ext}").exists() for ext in VIDEO_EXTS) or any(
+            (target_dir / f"{video_id}{ext}").exists() for ext in VIDEO_EXTS
+        ):
             skip_count += 1
             append_log(f"id {video_id} 已存在，跳过")
             continue
 
-        candidates.append((video_id, video_url, thumbnail_url))
+        candidates.append((video_id, video_url, thumbnail_url, item, dest_dir))
+
+    if track_progress:
+        _set_progress(
+            total=len(candidates),
+            done=0,
+            success=0,
+            skipped=skip_count,
+            failed=0,
+            current=candidates[0][0] if candidates else "",
+        )
 
     if not candidates:
         return success_count, skip_count, fail_count
@@ -156,11 +305,19 @@ def download_items(
     with ThreadPoolExecutor(max_workers=workers) as executor:
         futures = {
             executor.submit(
-                _download_one, session, video_id, video_url, thumbnail_url, target_dir, proxies
+                _download_one,
+                session,
+                video_id,
+                video_url,
+                thumbnail_url,
+                dest_dir,
+                proxies,
+                meta,
             ): video_id
-            for video_id, video_url, thumbnail_url in candidates
+            for video_id, video_url, thumbnail_url, meta, dest_dir in candidates
         }
         for future in as_completed(futures):
+            vid = futures[future]
             try:
                 if future.result():
                     success_count += 1
@@ -168,7 +325,20 @@ def download_items(
                     fail_count += 1
             except Exception as exc:
                 fail_count += 1
-                append_log(f"下载任务异常（id={futures[future]}）：{exc}")
+                append_log(f"下载任务异常（id={vid}）：{exc}")
+            if track_progress:
+                _set_progress(
+                    done=success_count + fail_count,
+                    success=success_count,
+                    failed=fail_count,
+                    current=vid,
+                )
+
+    if track_progress:
+        _set_progress(current="")
+
+    if success_count > 0:
+        _invalidate_poster_cache()
 
     return success_count, skip_count, fail_count
 
@@ -182,6 +352,7 @@ def run_download_job() -> None:
 
     started = datetime.now()
     runtime_state["last_run_time"] = started.strftime("%Y-%m-%d %H:%M:%S")
+    _set_progress(total=0, done=0, success=0, skipped=0, failed=0, current="拉取榜单中")
     append_log("开始执行下载任务")
 
     try:
@@ -189,26 +360,61 @@ def run_download_job() -> None:
         download_root = resolve_download_root(cfg["download_root"])
         download_root.mkdir(parents=True, exist_ok=True)
 
-        max_downloads = int(cfg["max_daily_downloads"])
         proxy = str(cfg["proxy"]).strip()
         proxies = build_proxies(proxy)
+        archive_mode = str(cfg.get("archive_mode", "flat") or "flat")
+        min_dur = int(cfg.get("min_duration_seconds", 0) or 0)
         session = requests.Session()
 
-        append_log(f"本次计划最多下载 {max_downloads} 个视频")
+        rules = [
+            {
+                "range": str(cfg.get("ranking_range", "daily")).strip(),
+                "max_downloads": int(cfg["max_daily_downloads"]),
+            }
+        ]
+        for extra in cfg.get("extra_rules") or []:
+            if isinstance(extra, dict) and extra.get("enabled", True):
+                rules.append(
+                    {
+                        "range": str(extra.get("range", "trending")).strip(),
+                        "max_downloads": int(extra.get("max_downloads", 5)),
+                    }
+                )
 
-        ranking_range = str(cfg.get("ranking_range", "daily")).strip()
-        try:
-            items, _has_next = fetch_pektino_media(
-                proxies, ranking_range, per_page=max(30, max_downloads)
-            )
-            s, k, f = download_items(session, items, download_root, max_downloads, proxies)
-        except Exception as exc:
-            s, k, f = 0, 0, 1
-            append_log(f"下载任务失败：{exc}")
+        total_plan = sum(r["max_downloads"] for r in rules)
+        total_s = total_k = total_f = 0
+        append_log(f"本次共 {len(rules)} 条规则，计划最多下载 {total_plan} 个视频（归档={archive_mode}）")
+
+        for rule in rules:
+            rng = rule["range"]
+            limit = rule["max_downloads"]
+            append_log(f"执行规则：{rng}（上限 {limit}）")
+            try:
+                items, _has_next = fetch_pektino_media(
+                    proxies, rng, per_page=max(30, limit)
+                )
+                s, k, f = download_items(
+                    session,
+                    items,
+                    download_root,
+                    limit,
+                    proxies,
+                    track_progress=True,
+                    archive_mode=archive_mode,
+                    min_duration_seconds=min_dur,
+                    respect_history=True,
+                )
+            except Exception as exc:
+                s, k, f = 0, 0, 1
+                _set_progress(failed=1, current="")
+                append_log(f"规则 {rng} 执行失败：{exc}")
+            total_s += s
+            total_k += k
+            total_f += f
 
         result = (
-            f"任务完成：计划最多 {max_downloads}，成功 {s}，"
-            f"跳过 {k}，失败 {f}"
+            f"任务完成：计划最多 {total_plan}，成功 {total_s}，"
+            f"跳过 {total_k}，失败 {total_f}"
         )
         append_log(result)
         runtime_state["last_result"] = result
@@ -217,6 +423,7 @@ def run_download_job() -> None:
         append_log(err_msg)
         runtime_state["last_result"] = err_msg
     finally:
+        _set_progress(current="")
         runtime_state["is_running"] = False
 
 

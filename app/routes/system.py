@@ -2,6 +2,8 @@
 import threading
 from pathlib import Path
 
+from typing import List
+
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
@@ -17,6 +19,7 @@ from app.downloader import (
     build_proxies,
     run_download_job,
     runtime_state,
+    scheduler,
     update_schedule,
 )
 from app.logging_utils import append_log, get_logs
@@ -24,6 +27,12 @@ from app.media_api import probe_source
 from app.poster import invalidate_scan_cache
 
 router = APIRouter()
+
+
+class ExtraRuleIn(BaseModel):
+    range: str
+    max_downloads: int = 5
+    enabled: bool = True
 
 
 class SaveConfigRequest(BaseModel):
@@ -34,6 +43,9 @@ class SaveConfigRequest(BaseModel):
     schedule_cron: str = "0 3 * * *"
     max_daily_downloads: int = 10
     ranking_range: str = "daily"
+    archive_mode: str = "flat"
+    min_duration_seconds: int = 0
+    extra_rules: List[ExtraRuleIn] = []
     open_api_key: str = ""
 
 
@@ -52,10 +64,17 @@ def health():
 
 @router.get("/status")
 def status():
+    job = scheduler.get_job("daily_download_job") if scheduler.running else None
+    next_run = (
+        job.next_run_time.strftime("%Y-%m-%d %H:%M:%S")
+        if job is not None and job.next_run_time is not None
+        else None
+    )
     return JSONResponse(
         {
             "ok": True,
             "state": runtime_state,
+            "next_run_time": next_run,
             "logs": get_logs(),
             "config": public_config(get_current_config()),
         }
@@ -80,6 +99,9 @@ def save(body: SaveConfigRequest):
                     "schedule_cron": body.schedule_cron.strip(),
                     "max_daily_downloads": body.max_daily_downloads,
                     "ranking_range": body.ranking_range.strip(),
+                    "archive_mode": body.archive_mode.strip(),
+                    "min_duration_seconds": body.min_duration_seconds,
+                    "extra_rules": [r.model_dump() for r in body.extra_rules],
                     "open_api_key": body.open_api_key.strip(),
                 }
             )
@@ -136,10 +158,10 @@ def api_check_dir(path: str = ""):
 
 @router.post("/api/check-proxy")
 def api_check_proxy(body: CheckProxyRequest):
-    """用设置页正在填写的代理探测数据源连通性。"""
+    """探测数据源连通性；代理留空时直接测试直连。"""
     proxy = body.proxy.strip()
-    if not proxy:
-        return JSONResponse({"ok": False, "error": "请先填写代理地址"}, status_code=400)
+    mode = "proxy" if proxy else "direct"
     proxy_result = probe_source(build_proxies(proxy))
-    append_log(f"代理连通性检测：{'正常' if proxy_result['ok'] else '失败'}")
-    return JSONResponse({"ok": True, "proxy": proxy_result})
+    label = "代理" if proxy else "直连"
+    append_log(f"{label}连通性检测：{'正常' if proxy_result['ok'] else '失败'}")
+    return JSONResponse({"ok": True, "mode": mode, "proxy": proxy_result})

@@ -3,8 +3,10 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useConfigStore } from '@/stores/config'
 import { useStatusStore } from '@/stores/status'
-import { api, type CheckProxyResponse } from '@/api'
+import { api, historyApi, type ArchiveMode, type CheckProxyResponse, type ExtraRule, type HistoryStats } from '@/api'
 import LogPanel from '@/components/LogPanel.vue'
+import HistoryManagerDialog from '@/components/HistoryManagerDialog.vue'
+import AppIcon from '@/components/AppIcon.vue'
 
 const configStore = useConfigStore()
 const statusStore = useStatusStore()
@@ -17,38 +19,245 @@ const proxy = ref('')
 const autoDownloadEnabled = ref(true)
 const scheduleCron = ref('0 3 * * *')
 const rankingRange = ref('daily')
+const archiveMode = ref<ArchiveMode>('flat')
+const minDurationSeconds = ref(0)
+const extraRules = ref<ExtraRule[]>([])
 const openApiKey = ref('')
+
+const historyStats = ref<HistoryStats>({ downloaded: 0, deleted: 0, ignored: 0, followed_authors: 0, blocked_authors: 0 })
+const historyOpen = ref(false)
 
 const dirValid = ref<boolean | null>(null)
 const dirError = ref('')
 const saving = ref(false)
 const checking = ref(false)
 const checkResult = ref<CheckProxyResponse | null>(null)
+const showAdvanced = ref(false)
+const apiDocOpen = ref(false)
 let quickSaveTimer: number | null = null
 
+const ranges = [
+  { label: '日榜', value: 'daily' },
+  { label: '周榜', value: 'weekly' },
+  { label: '月榜', value: 'monthly' },
+  { label: '总榜', value: 'all' },
+]
+
+const cronPresets = [
+  { label: '每天 03:00', value: '0 3 * * *' },
+  { label: '每 6h', value: '0 */6 * * *' },
+  { label: '每 12h', value: '0 */12 * * *' },
+  { label: '每周日', value: '0 4 * * 0' },
+]
+
+// ===== Visual Status & Donut Chart Math =====
+const RING_R = 32
+const RING_C = 2 * Math.PI * RING_R
+
 const isRunning = computed(() => statusStore.runtimeState.is_running)
+const progress = computed(() => statusStore.runtimeState.progress)
+const lastRunTime = computed(() => statusStore.runtimeState.last_run_time || '')
+const lastResult = computed(() => statusStore.runtimeState.last_result || '')
+const nextRunTime = computed(() => statusStore.nextRunTime)
 
-const dirStatusText = computed(() => {
-  if (dirValid.value === null) return '检测中…'
-  return dirValid.value ? '有效' : '无效'
+const lastCounts = computed(() => {
+  if (isRunning.value && progress.value) {
+    return {
+      success: progress.value.success || 0,
+      skipped: progress.value.skipped || 0,
+      failed: progress.value.failed || 0,
+      total: progress.value.total || 0,
+      done: progress.value.done || 0,
+      current: progress.value.current || '',
+    }
+  }
+  const text = lastResult.value
+  const pick = (re: RegExp) => {
+    const m = text.match(re)
+    return m ? Number(m[1]) : 0
+  }
+  const success = pick(/成功\s*(\d+)/)
+  const skipped = pick(/跳过\s*(\d+)/)
+  const failed = pick(/失败\s*(\d+)/)
+  return {
+    success,
+    skipped,
+    failed,
+    total: success + skipped + failed,
+    done: success + failed,
+    current: '',
+  }
 })
 
-const dirStatusClass = computed(() => {
-  if (dirValid.value === null) return ''
-  return dirValid.value ? 'is-ok' : 'is-fail'
+// Segmented SVG donut arcs for last run (idle) or live progress (running)
+const donutSegments = computed(() => {
+  if (isRunning.value) {
+    const total = lastCounts.value.total
+    const ratio = total > 0 ? Math.min(1, lastCounts.value.done / total) : 0.25
+    const len = ratio * RING_C
+    return [
+      {
+        key: 'progress',
+        color: '#FE2C55',
+        dash: `${len} ${RING_C}`,
+        offset: 0,
+        indeterminate: total === 0,
+      },
+    ]
+  }
+  const { success, skipped, failed, total } = lastCounts.value
+  if (total === 0) return []
+  const parts = [
+    { key: 'success', value: success, color: '#00C48C' },
+    { key: 'skipped', value: skipped, color: 'rgba(255,255,255,0.3)' },
+    { key: 'failed', value: failed, color: '#FE2C55' },
+  ].filter((p) => p.value > 0)
+
+  let offset = 0
+  return parts.map((p) => {
+    const len = (p.value / total) * RING_C
+    const seg = {
+      key: p.key,
+      color: p.color,
+      dash: `${Math.max(2, len - (parts.length > 1 ? 2 : 0))} ${RING_C}`,
+      offset: -offset,
+      indeterminate: false,
+    }
+    offset += len
+    return seg
+  })
 })
 
-const proxyStatusText = computed(() => {
-  const result = checkResult.value
-  if (!result) return ''
-  return result.proxy.ok ? `正常 ${result.proxy.elapsed_ms ?? 0}ms` : '失败'
+const shortTime = (ts: string | null | undefined) => {
+  if (!ts) return '—'
+  const parts = ts.split(' ')
+  if (parts.length === 2) {
+    const dateShort = parts[0].slice(5) // MM-DD
+    const timeShort = parts[1].slice(0, 5) // HH:mm
+    return `${dateShort} ${timeShort}`
+  }
+  return ts
+}
+
+const isCustomCron = computed(
+  () => !cronPresets.some((p) => p.value === scheduleCron.value.trim())
+)
+
+const ruleRangeOptions = [
+  { label: '日榜', value: 'daily' },
+  { label: '周榜', value: 'weekly' },
+  { label: '月榜', value: 'monthly' },
+  { label: '总榜', value: 'all' },
+  { label: '宝藏', value: 'treasure' },
+  { label: '飙升', value: 'trending' },
+]
+
+const archiveModes: { label: string; value: ArchiveMode }[] = [
+  { label: '平铺', value: 'flat' },
+  { label: '按日期', value: 'date' },
+  { label: '按作者', value: 'author' },
+]
+
+function addExtraRule() {
+  if (extraRules.value.length >= 5) return
+  extraRules.value.push({ range: 'trending', max_downloads: 5, enabled: true })
+}
+
+function removeExtraRule(idx: number) {
+  extraRules.value.splice(idx, 1)
+}
+
+async function refreshStats() {
+  try {
+    const r = await historyApi.stats()
+    if (r.ok && r.stats) historyStats.value = r.stats
+  } catch {
+    // ignore
+  }
+}
+
+const isDirty = computed(() => {
+  const cfg = configStore.config
+  if (!cfg) return false
+  return (
+    downloadRoot.value.trim() !== (cfg.download_root || '') ||
+    posterRoot.value.trim() !== (cfg.poster_root || '') ||
+    proxy.value.trim() !== (cfg.proxy || '') ||
+    autoDownloadEnabled.value !== (cfg.auto_download_enabled !== false) ||
+    scheduleCron.value.trim() !== (cfg.schedule_cron || '0 3 * * *') ||
+    Number(maxDailyDownloads.value) !== (cfg.max_daily_downloads || 10) ||
+    rankingRange.value !== (cfg.ranking_range || 'daily') ||
+    archiveMode.value !== (cfg.archive_mode || 'flat') ||
+    Number(minDurationSeconds.value) !== (cfg.min_duration_seconds || 0) ||
+    JSON.stringify(extraRules.value) !== JSON.stringify(cfg.extra_rules || []) ||
+    openApiKey.value.trim() !== (cfg.open_api_key || '')
+  )
 })
 
-const proxyStatusTitle = computed(() => {
-  const result = checkResult.value
-  if (!result) return ''
-  return result.proxy.ok ? `HTTP ${result.proxy.status ?? 200}` : result.proxy.error || '未知错误'
+const advancedActiveCount = computed(() => {
+  let n = 0
+  if (posterRoot.value.trim()) n += 1
+  if (openApiKey.value.trim()) n += 1
+  if (isCustomCron.value) n += 1
+  if (archiveMode.value !== 'flat') n += 1
+  if (Number(minDurationSeconds.value) > 0) n += 1
+  if (extraRules.value.length > 0) n += extraRules.value.length
+  return n
 })
+
+const netState = computed<'ok' | 'fail' | 'idle'>(() => {
+  if (!checkResult.value) return 'idle'
+  return checkResult.value.proxy.ok ? 'ok' : 'fail'
+})
+
+const netLabel = computed(() => {
+  if (checking.value) return '检测中'
+  if (checkResult.value) {
+    const mode = checkResult.value.mode === 'direct' ? '直连' : '代理'
+    return checkResult.value.proxy.ok
+      ? `${checkResult.value.proxy.elapsed_ms ?? 0}ms`
+      : `${mode}失败`
+  }
+  return proxy.value.trim() ? '代理' : '直连'
+})
+
+const curlExample = computed(() => {
+  const origin = typeof window !== 'undefined' ? window.location.origin : 'http://127.0.0.1:2617'
+  const key = openApiKey.value.trim() || '<YOUR_OPEN_API_KEY>'
+  return [
+    `curl -X POST "${origin}/api/open/download" \\`,
+    `  -H "Content-Type: application/json" \\`,
+    `  -d '{"url": "https://example.com/a.mp4", "path": "/data/downloads/a.mp4", "key": "${key}"}'`,
+  ].join('\n')
+})
+
+function stepMax(delta: number) {
+  const next = Number(maxDailyDownloads.value || 1) + delta
+  maxDailyDownloads.value = Math.min(200, Math.max(1, next))
+}
+
+async function copyText(text: string, okMsg: string) {
+  if (!text) return
+  try {
+    await navigator.clipboard.writeText(text)
+    ElMessage.success(okMsg)
+  } catch {
+    const ta = document.createElement('textarea')
+    ta.value = text
+    document.body.appendChild(ta)
+    ta.select()
+    document.execCommand('copy')
+    document.body.removeChild(ta)
+    ElMessage.success(okMsg)
+  }
+}
+
+function generateApiKey() {
+  const bytes = new Uint8Array(16)
+  crypto.getRandomValues(bytes)
+  openApiKey.value = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+  ElMessage.success('已生成，点击保存生效')
+}
 
 function populateForm() {
   const config = configStore.config
@@ -60,6 +269,9 @@ function populateForm() {
   autoDownloadEnabled.value = config.auto_download_enabled !== false
   scheduleCron.value = config.schedule_cron || '0 3 * * *'
   rankingRange.value = config.ranking_range || 'daily'
+  archiveMode.value = config.archive_mode || 'flat'
+  minDurationSeconds.value = config.min_duration_seconds || 0
+  extraRules.value = (config.extra_rules || []).map((r) => ({ ...r }))
   openApiKey.value = config.open_api_key || ''
 }
 
@@ -87,9 +299,7 @@ function onDownloadRootInput() {
 }
 
 function scheduleQuickSave(delay = 0) {
-  if (quickSaveTimer !== null) {
-    window.clearTimeout(quickSaveTimer)
-  }
+  if (quickSaveTimer !== null) window.clearTimeout(quickSaveTimer)
   quickSaveTimer = window.setTimeout(async () => {
     if (!downloadRootDirty.value) return
     const snapshot = downloadRoot.value
@@ -117,15 +327,13 @@ async function flushQuickSave() {
 async function saveAll() {
   const count = Number(maxDailyDownloads.value)
   if (!Number.isInteger(count) || count < 1) {
-    ElMessage.error('每次下载数量上限必须大于等于 1')
+    ElMessage.error('数量上限须大于等于 1')
     return
   }
-  const config = configStore.config
-  if (!config) {
-    ElMessage.warning('配置尚未加载，请稍后重试')
+  if (!configStore.config) {
+    ElMessage.warning('配置尚未加载')
     return
   }
-
   saving.value = true
   try {
     await configStore.save({
@@ -136,6 +344,13 @@ async function saveAll() {
       schedule_cron: scheduleCron.value.trim() || '0 3 * * *',
       max_daily_downloads: count,
       ranking_range: rankingRange.value || 'daily',
+      archive_mode: archiveMode.value,
+      min_duration_seconds: Math.max(0, Number(minDurationSeconds.value) || 0),
+      extra_rules: extraRules.value.map((r) => ({
+        range: r.range,
+        max_downloads: Math.max(1, Number(r.max_downloads) || 1),
+        enabled: r.enabled,
+      })),
       open_api_key: openApiKey.value.trim(),
     })
     if (quickSaveTimer !== null) {
@@ -144,9 +359,9 @@ async function saveAll() {
     }
     downloadRootDirty.value = false
     await statusStore.refresh()
-    ElMessage.success('设置已保存')
+    ElMessage.success('已保存')
   } catch {
-    // axios interceptor already shows error
+    // handled by interceptor
   } finally {
     saving.value = false
   }
@@ -155,7 +370,7 @@ async function saveAll() {
 async function runNow() {
   const ok = await flushQuickSave()
   if (!ok) {
-    ElMessage.error('配置自动保存失败，请检查后重试')
+    ElMessage.error('配置自动保存失败')
     return
   }
   try {
@@ -167,7 +382,7 @@ async function runNow() {
     }
     await statusStore.refresh()
   } catch {
-    // axios interceptor already shows error
+    // handled
   }
 }
 
@@ -177,10 +392,14 @@ async function checkProxy() {
   try {
     checkResult.value = await api.checkProxy(proxy.value.trim())
   } catch {
-    // axios interceptor already shows error
+    // handled
   } finally {
     checking.value = false
   }
+}
+
+function openApiSection() {
+  showAdvanced.value = true
 }
 
 watch(proxy, () => {
@@ -191,149 +410,468 @@ onMounted(async () => {
   await configStore.load()
   populateForm()
   validateDir()
+  refreshStats()
 })
 
 onBeforeUnmount(() => {
-  if (quickSaveTimer !== null) {
-    window.clearTimeout(quickSaveTimer)
-  }
+  if (quickSaveTimer !== null) window.clearTimeout(quickSaveTimer)
 })
 </script>
 
 <template>
   <div class="task-page">
-    <div class="task-header">
-      <h1 class="page-title">任务</h1>
+    <!-- Minimal Action Header -->
+    <header class="task-header">
+      <div class="head-left">
+        <h1 class="page-heading">任务</h1>
+        <span class="head-state" :class="{ 'is-running': isRunning }">
+          <span class="status-dot" :class="{ 'is-running': isRunning }" />
+          {{ isRunning ? '运行中' : '空闲' }}
+        </span>
+      </div>
       <div class="header-actions">
-        <el-button :loading="saving" @click="saveAll">保存设置</el-button>
+        <el-button @click="historyOpen = true">
+          <AppIcon name="history" :size="14" />
+          历史 · {{ historyStats.downloaded }}
+        </el-button>
+        <el-button class="save-btn" :loading="saving" @click="saveAll">
+          <span v-if="isDirty && !saving" class="dirty-dot" aria-label="有未保存更改" />
+          <AppIcon v-else-if="!saving" name="save" :size="14" />
+          保存
+        </el-button>
         <el-button type="primary" :loading="isRunning" @click="runNow">
-          <template v-if="!isRunning">▶</template>
-          立即执行
+          <AppIcon v-if="!isRunning" name="play-fill" :size="13" />
+          {{ isRunning ? '执行中' : '立即执行' }}
         </el-button>
       </div>
-    </div>
+    </header>
 
-    <el-card class="settings-card" shadow="never">
-      <template #header>
-        <div class="card-header">
-          <span class="card-title">任务设置</span>
-          <span class="muted">修改后点击右上角“保存设置”生效</span>
+    <!-- Visual Overview Bar: Donut Gauge + Timeline + Health Lights -->
+    <section class="visual-strip" aria-label="任务概览">
+      <!-- 1. Donut / Live Progress Ring -->
+      <div class="donut-widget">
+        <svg class="donut-svg" width="76" height="76" viewBox="0 0 80 80">
+          <circle
+            cx="40"
+            cy="40"
+            :r="RING_R"
+            fill="none"
+            stroke="rgba(255,255,255,0.08)"
+            stroke-width="7"
+          />
+          <circle
+            v-for="seg in donutSegments"
+            :key="seg.key"
+            cx="40"
+            cy="40"
+            :r="RING_R"
+            fill="none"
+            :stroke="seg.color"
+            stroke-width="7"
+            stroke-linecap="round"
+            :stroke-dasharray="seg.dash"
+            :stroke-dashoffset="seg.offset"
+            transform="rotate(-90 40 40)"
+            :class="{ 'ring-spin': seg.indeterminate }"
+          />
+        </svg>
+        <div class="donut-center">
+          <template v-if="isRunning">
+            <span class="donut-num text-monospace">
+              {{ lastCounts.total > 0 ? `${lastCounts.done}/${lastCounts.total}` : '…' }}
+            </span>
+          </template>
+          <template v-else>
+            <span class="donut-num text-monospace">
+              {{ lastCounts.total > 0 ? lastCounts.success : '—' }}
+            </span>
+            <span class="donut-cap">{{ lastCounts.total > 0 ? '成功' : '待命' }}</span>
+          </template>
         </div>
-      </template>
 
-      <div class="settings-grid">
-        <div class="field field-span-2">
-          <div class="field-label">
-            <span>视频下载根目录</span>
-            <span class="field-status" :class="dirStatusClass" :title="dirError">{{ dirStatusText }}</span>
+        <div class="donut-legend">
+          <span class="leg-item" title="成功">
+            <i class="leg-dot is-ok" />
+            <span class="text-monospace">{{ lastCounts.success }}</span>
+          </span>
+          <span class="leg-item" title="跳过">
+            <i class="leg-dot is-skip" />
+            <span class="text-monospace">{{ lastCounts.skipped }}</span>
+          </span>
+          <span class="leg-item" title="失败">
+            <i class="leg-dot is-fail" />
+            <span class="text-monospace">{{ lastCounts.failed }}</span>
+          </span>
+        </div>
+      </div>
+
+      <div class="strip-divider" aria-hidden="true" />
+
+      <!-- 2. Visual Schedule Timeline -->
+      <div class="timeline-widget">
+        <div class="tl-row">
+          <div class="tl-node">
+            <span class="tl-label">上次</span>
+            <span class="tl-time text-monospace">{{ shortTime(lastRunTime) }}</span>
           </div>
-          <el-input
-            v-model="downloadRoot"
-            placeholder="如 D:\Downloads 或 /data/downloads"
-            @input="onDownloadRootInput"
-          />
-        </div>
-
-        <div class="field">
-          <div class="field-label">每次下载数量上限</div>
-          <el-input-number
-            v-model="maxDailyDownloads"
-            :min="1"
-            :step="1"
-            controls-position="right"
-            style="width: 100%"
-          />
-        </div>
-
-        <div class="field field-span-2">
-          <div class="field-label">HTTP 代理</div>
-          <div class="inline-control">
-            <el-input v-model="proxy" placeholder="http://127.0.0.1:7890（留空直连）" />
-            <el-button :loading="checking" @click="checkProxy">检测连接</el-button>
-            <span
-              v-if="checkResult"
-              class="probe-status"
-              :class="checkResult.proxy.ok ? 'is-ok' : 'is-fail'"
-              :title="proxyStatusTitle"
-            >
-              {{ proxyStatusText }}
+          <div class="tl-track" aria-hidden="true">
+            <span class="tl-dot is-past" />
+            <span class="tl-line" />
+            <span class="tl-dot is-now" :class="{ 'is-running': isRunning }" />
+            <span class="tl-line" :class="{ 'is-dashed': !autoDownloadEnabled }" />
+            <span class="tl-dot" :class="autoDownloadEnabled ? 'is-next' : 'is-off'" />
+          </div>
+          <div class="tl-node is-right">
+            <span class="tl-label">{{ autoDownloadEnabled ? '下次' : '定时' }}</span>
+            <span class="tl-time text-monospace">
+              {{ autoDownloadEnabled ? shortTime(nextRunTime) : '已暂停' }}
             </span>
           </div>
         </div>
+        <div v-if="isRunning && lastCounts.current" class="tl-current text-monospace">
+          正在处理 {{ lastCounts.current }}
+        </div>
+        <div v-else class="tl-meta">
+          <span class="tl-chip">
+            <AppIcon name="flame" :size="12" />
+            {{ ranges.find((r) => r.value === rankingRange)?.label }}
+          </span>
+          <span class="tl-chip text-monospace">≤ {{ maxDailyDownloads }}</span>
+          <span v-if="autoDownloadEnabled" class="tl-chip text-monospace">{{ scheduleCron }}</span>
+        </div>
+      </div>
 
-        <div class="field">
-          <div class="field-label">排行榜范围</div>
-          <el-select v-model="rankingRange" style="width: 100%">
-            <el-option label="日榜" value="daily" />
-            <el-option label="周榜" value="weekly" />
-            <el-option label="月榜" value="monthly" />
-            <el-option label="总榜" value="all" />
-          </el-select>
+      <div class="strip-divider" aria-hidden="true" />
+
+      <!-- 3. Iconized Readiness Lights -->
+      <div class="lights-widget" aria-label="组件状态">
+        <div
+          class="light-chip"
+          :class="dirValid === true ? 'is-ok' : dirValid === false ? 'is-fail' : ''"
+          :title="dirError || downloadRoot"
+        >
+          <AppIcon name="drive" :size="14" />
+          <span>目录</span>
+          <i class="light-dot" />
         </div>
 
-        <div class="field field-span-2">
-          <div class="field-label">
-            <span>媒体根目录</span>
-            <span
-              class="field-hint"
-              title="本地视频从该目录扫描视频与 .strm 引用；留空时使用视频下载根目录。同名图片文件将作为对应条目的封面。"
-            >?</span>
-          </div>
-          <el-input v-model="posterRoot" placeholder="留空则使用视频下载根目录" />
-        </div>
+        <button
+          type="button"
+          class="light-chip is-btn"
+          :class="netState === 'ok' ? 'is-ok' : netState === 'fail' ? 'is-fail' : ''"
+          :title="checkResult?.proxy.error || '点击检测连通性'"
+          @click="checkProxy"
+        >
+          <AppIcon v-if="checking" name="loader" :size="14" class="spin" />
+          <AppIcon v-else name="wifi" :size="14" />
+          <span>{{ netLabel }}</span>
+          <i class="light-dot" />
+        </button>
 
-        <div class="field">
-          <div class="field-label">
-            <span>定时下载</span>
-            <span class="field-hint" title="标准 5 位 cron，如 0 3 * * * 表示每天 3:00">?</span>
+        <button
+          type="button"
+          class="light-chip is-btn"
+          :class="autoDownloadEnabled ? 'is-active' : ''"
+          title="点击切换定时下载"
+          @click="autoDownloadEnabled = !autoDownloadEnabled"
+        >
+          <AppIcon name="clock" :size="14" />
+          <span>{{ autoDownloadEnabled ? '自动' : '手动' }}</span>
+          <i class="light-dot" />
+        </button>
+
+        <button
+          type="button"
+          class="light-chip is-btn"
+          :class="openApiKey.trim() ? 'is-ok' : ''"
+          title="开放下载接口状态（点击展开高级设置）"
+          @click="openApiSection"
+        >
+          <AppIcon name="code" :size="14" />
+          <span>API</span>
+          <i class="light-dot" />
+        </button>
+      </div>
+    </section>
+
+    <!-- Streamlined Visual Settings Card -->
+    <section class="settings-panel">
+      <!-- Core 3 Visual Rows -->
+      <div class="setting-row">
+        <div class="row-label" title="视频下载根目录">
+          <AppIcon name="drive" :size="15" />
+          <span>下载目录</span>
+        </div>
+        <div class="row-control">
+          <el-input
+            v-model="downloadRoot"
+            placeholder="D:\Downloads 或 /data/downloads"
+            @input="onDownloadRootInput"
+          />
+          <span
+            class="dir-icon-badge"
+            :class="dirValid === true ? 'is-ok' : dirValid === false ? 'is-fail' : ''"
+            :title="dirError || (dirValid ? '目录有效' : '检测中')"
+          >
+            <AppIcon
+              :name="dirValid === true ? 'check-circle' : dirValid === false ? 'alert-circle' : 'loader'"
+              :size="15"
+              :class="{ spin: dirValid === null }"
+            />
+          </span>
+        </div>
+      </div>
+
+      <div class="setting-row">
+        <div class="row-label" title="HTTP 代理（留空直连）">
+          <AppIcon name="globe" :size="15" />
+          <span>网络</span>
+        </div>
+        <div class="row-control">
+          <el-input v-model="proxy" placeholder="留空直连，或 http://127.0.0.1:7890" />
+          <el-button :loading="checking" @click="checkProxy">
+            <AppIcon v-if="!checking" name="wifi" :size="14" />
+            测速
+          </el-button>
+        </div>
+      </div>
+
+      <div class="setting-row strategy-row">
+        <div class="row-label">
+          <AppIcon name="flame" :size="15" />
+          <span>策略</span>
+        </div>
+        <div class="row-control strategy-controls">
+          <!-- Visual Range Segmented Switch -->
+          <div class="seg-group" role="radiogroup" aria-label="排行榜范围">
+            <button
+              v-for="r in ranges"
+              :key="r.value"
+              type="button"
+              class="seg-btn"
+              :class="{ 'is-active': rankingRange === r.value }"
+              @click="rankingRange = r.value"
+            >
+              {{ r.label }}
+            </button>
           </div>
-          <div class="inline-control">
+
+          <!-- Visual Count Stepper -->
+          <div class="stepper" title="每次下载数量上限">
+            <button type="button" class="step-btn" aria-label="减少" @click="stepMax(-1)">−</button>
+            <input
+              v-model.number="maxDailyDownloads"
+              type="number"
+              min="1"
+              max="200"
+              class="step-val text-monospace"
+              aria-label="每次下载上限"
+            />
+            <button type="button" class="step-btn" aria-label="增加" @click="stepMax(1)">+</button>
+          </div>
+
+          <!-- Schedule Switch + Visual Preset Chips -->
+          <div class="cron-inline">
             <el-switch v-model="autoDownloadEnabled" />
+            <div class="preset-group" :class="{ 'is-disabled': !autoDownloadEnabled }">
+              <button
+                v-for="p in cronPresets"
+                :key="p.value"
+                type="button"
+                class="preset-chip"
+                :class="{ 'is-active': autoDownloadEnabled && scheduleCron.trim() === p.value }"
+                :disabled="!autoDownloadEnabled"
+                @click="scheduleCron = p.value"
+              >
+                {{ p.label }}
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Collapsible Advanced Section -->
+      <div class="adv-toggle" role="button" tabindex="0" @click="showAdvanced = !showAdvanced" @keydown.enter="showAdvanced = !showAdvanced">
+        <div class="adv-left">
+          <AppIcon name="settings" :size="14" />
+          <span>高级</span>
+          <span v-if="advancedActiveCount > 0" class="adv-badge text-monospace">{{ advancedActiveCount }}</span>
+        </div>
+        <AppIcon :name="showAdvanced ? 'chevron-up' : 'chevron-down'" :size="15" />
+      </div>
+
+      <div v-show="showAdvanced" class="adv-body">
+        <div class="setting-row">
+          <div class="row-label" title="本地视频扫描目录，留空回退至下载目录">
+            <AppIcon name="folder" :size="15" />
+            <span>媒体目录</span>
+          </div>
+          <div class="row-control">
+            <el-input v-model="posterRoot" placeholder="留空则使用下载目录" />
+          </div>
+        </div>
+
+        <div class="setting-row">
+          <div class="row-label" title="自定义 5 位 Cron 表达式">
+            <AppIcon name="clock" :size="15" />
+            <span>Cron</span>
+          </div>
+          <div class="row-control">
             <el-input
               v-model="scheduleCron"
-              class="cron-input"
+              class="text-monospace"
               placeholder="0 3 * * *"
               :disabled="!autoDownloadEnabled"
             />
           </div>
         </div>
-        <div class="field field-span-3">
-          <div class="field-label">
-            <span>开放下载 Key</span>
-            <span
-              class="field-hint"
-              title="外部调用 POST /api/open/download 时需携带该 key；留空则关闭该接口。"
-            >?</span>
+
+        <div class="setting-row">
+          <div class="row-label" title="下载文件归档目录规则">
+            <AppIcon name="layers" :size="15" />
+            <span>归档</span>
           </div>
-          <el-input v-model="openApiKey" placeholder="留空则关闭对外开放下载接口" />
+          <div class="row-control strategy-controls">
+            <div class="seg-group">
+              <button
+                v-for="m in archiveModes"
+                :key="m.value"
+                type="button"
+                class="seg-btn"
+                :class="{ 'is-active': archiveMode === m.value }"
+                @click="archiveMode = m.value"
+              >{{ m.label }}</button>
+            </div>
+            <div class="dur-filter" title="跳过短于该秒数的视频（0 不限制）">
+              <span>最短</span>
+              <input v-model.number="minDurationSeconds" type="number" min="0" max="3600" class="dur-input text-monospace" />
+              <span>秒</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="setting-row">
+          <div class="row-label" title="附加定时下载规则">
+            <AppIcon name="bolt" :size="15" />
+            <span>多规则</span>
+          </div>
+          <div class="row-control rules-col">
+            <div v-for="(rule, idx) in extraRules" :key="idx" class="rule-item">
+              <el-switch v-model="rule.enabled" size="small" />
+              <div class="seg-group">
+                <button
+                  v-for="opt in ruleRangeOptions"
+                  :key="opt.value"
+                  type="button"
+                  class="seg-btn is-sm"
+                  :class="{ 'is-active': rule.range === opt.value }"
+                  @click="rule.range = opt.value"
+                >{{ opt.label }}</button>
+              </div>
+              <input v-model.number="rule.max_downloads" type="number" min="1" max="100" class="dur-input text-monospace" title="上限" />
+              <button type="button" class="rule-del" title="删除规则" @click="removeExtraRule(idx)">
+                <AppIcon name="x" :size="13" />
+              </button>
+            </div>
+            <el-button v-if="extraRules.length < 5" size="small" @click="addExtraRule">
+              <AppIcon name="plus" :size="13" />
+              添加规则
+            </el-button>
+          </div>
+        </div>
+
+        <div class="setting-row">
+          <div class="row-label" title="开放下载接口密钥，留空关闭">
+            <AppIcon name="key" :size="15" />
+            <span>API Key</span>
+          </div>
+          <div class="row-control key-controls">
+            <el-input
+              v-model="openApiKey"
+              type="password"
+              show-password
+              class="text-monospace"
+              placeholder="留空关闭开放接口"
+            />
+            <el-button
+              :disabled="!openApiKey.trim()"
+              title="复制 Key"
+              @click="copyText(openApiKey.trim(), '已复制')"
+            >
+              <AppIcon name="copy" :size="14" />
+            </el-button>
+            <el-button title="随机生成" @click="generateApiKey">生成</el-button>
+            <el-button title="查看接口示例" @click="apiDocOpen = true">
+              <AppIcon name="code" :size="14" />
+            </el-button>
+          </div>
         </div>
       </div>
-    </el-card>
+    </section>
 
     <div class="log-area">
       <LogPanel />
     </div>
+
+    <HistoryManagerDialog v-model="historyOpen" @changed="refreshStats" />
+
+    <!-- Open API Example Dialog -->
+    <el-dialog v-model="apiDocOpen" title="开放下载接口" width="min(600px, 94vw)">
+      <pre class="doc-code text-monospace">{{ curlExample }}</pre>
+      <template #footer>
+        <div class="dialog-footer">
+          <el-button @click="apiDocOpen = false">关闭</el-button>
+          <el-button type="primary" @click="copyText(curlExample, '已复制')">
+            <AppIcon name="copy" :size="13" />
+            复制
+          </el-button>
+        </div>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <style scoped>
 .task-page {
   height: 100%;
+  min-height: min-content;
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  overflow: hidden;
+  gap: 14px;
 }
 
+/* Header */
 .task-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 12px;
   flex-shrink: 0;
 }
-
-.task-header .page-title {
+.head-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.page-heading {
   margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--dy-text-1);
+}
+.head-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.06);
+  font-size: 12px;
+  color: var(--dy-text-2);
+}
+.head-state.is-running {
+  color: var(--dy-green);
 }
 
 .header-actions {
@@ -342,144 +880,598 @@ onBeforeUnmount(() => {
   gap: 8px;
 }
 
-.settings-card {
+.dirty-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--dy-red);
+}
+
+/* Visual Overview Bar */
+.visual-strip {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  padding: 16px 20px;
+  background: var(--dy-surface);
+  border-radius: 12px;
+}
+
+.strip-divider {
+  width: 1px;
+  height: 56px;
+  background: var(--dy-line);
   flex-shrink: 0;
 }
 
-.settings-card :deep(.el-card__header) {
-  padding: 10px 16px;
-}
-
-.settings-card :deep(.el-card__body) {
-  padding: 14px 16px;
-}
-
-.card-header {
+/* Donut Widget */
+.donut-widget {
+  position: relative;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+  gap: 16px;
+  flex-shrink: 0;
 }
-
-.card-title {
-  font-size: 14px;
-  font-weight: 600;
+.donut-svg {
+  display: block;
 }
-
-.settings-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px 16px;
+.ring-spin {
+  transform-origin: 40px 40px;
+  animation: dy-spin 1.4s linear infinite;
 }
-
-.field {
-  min-width: 0;
-}
-
-.field-span-2 {
-  grid-column: span 2;
-}
-
-.field-span-3 {
-  grid-column: span 3;
-}
-
-.field-label {
+.donut-center {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 76px;
+  height: 76px;
   display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-bottom: 5px;
-  font-size: 12px;
-  line-height: 1.4;
-  color: var(--el-text-color-secondary);
-}
-
-.field-status {
-  font-size: 11px;
-}
-
-.field-status.is-ok {
-  color: var(--el-color-success);
-}
-
-.field-status.is-fail {
-  color: var(--el-color-danger);
-}
-
-.field-hint {
-  display: inline-flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  width: 14px;
-  height: 14px;
-  border: 1px solid var(--el-border-color);
-  border-radius: 50%;
-  font-size: 11px;
-  line-height: 1;
-  cursor: help;
+  pointer-events: none;
+}
+.donut-num {
+  font-size: 16px;
+  font-weight: 700;
+  color: #fff;
+  line-height: 1.1;
+}
+.donut-cap {
+  margin-top: 2px;
+  font-size: 10px;
+  color: var(--dy-text-3);
 }
 
-.inline-control {
+.donut-legend {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.leg-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  color: var(--dy-text-1);
+}
+.leg-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+.leg-dot.is-ok {
+  background: var(--dy-green);
+}
+.leg-dot.is-skip {
+  background: rgba(255, 255, 255, 0.34);
+}
+.leg-dot.is-fail {
+  background: var(--dy-red);
+}
+
+/* Timeline Widget */
+.timeline-widget {
+  flex: 1;
+  min-width: 180px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.tl-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.tl-node {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.tl-node.is-right {
+  align-items: flex-end;
+}
+.tl-label {
+  font-size: 11px;
+  color: var(--dy-text-3);
+}
+.tl-time {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--dy-text-1);
+}
+
+.tl-track {
+  flex: 1;
+  min-width: 48px;
+  display: flex;
+  align-items: center;
+}
+.tl-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: rgba(255, 255, 255, 0.25);
+}
+.tl-dot.is-past {
+  background: var(--dy-green);
+}
+.tl-dot.is-now {
+  width: 10px;
+  height: 10px;
+  background: #fff;
+}
+.tl-dot.is-now.is-running {
+  background: var(--dy-red);
+}
+.tl-dot.is-next {
+  background: rgba(255, 255, 255, 0.55);
+}
+.tl-dot.is-off {
+  background: rgba(255, 255, 255, 0.16);
+}
+.tl-line {
+  flex: 1;
+  height: 1.5px;
+  background: rgba(255, 255, 255, 0.14);
+}
+.tl-line.is-dashed {
+  background: transparent;
+  border-top: 1.5px dashed rgba(255, 255, 255, 0.14);
+}
+
+.tl-current {
+  font-size: 12px;
+  color: var(--dy-red);
+}
+.tl-meta {
   display: flex;
   align-items: center;
   gap: 8px;
-  min-width: 0;
+  flex-wrap: wrap;
+}
+.tl-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.06);
+  font-size: 11.5px;
+  color: var(--dy-text-2);
 }
 
-.inline-control .el-input {
-  flex: 1;
-  min-width: 0;
-}
-
-.cron-input {
-  flex: 1;
-}
-
-.probe-status {
+/* Readiness Light Chips */
+.lights-widget {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(84px, auto));
+  gap: 8px;
   flex-shrink: 0;
+}
+.light-chip {
+  height: 32px;
+  padding: 0 11px;
+  border-radius: 8px;
+  border: 1px solid var(--dy-line);
+  background: #161823;
+  color: var(--dy-text-2);
+  font-family: inherit;
   font-size: 12px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.light-chip.is-btn {
+  cursor: pointer;
+}
+.light-chip.is-btn:hover {
+  border-color: rgba(255, 255, 255, 0.22);
+  color: #fff;
+}
+.light-dot {
+  margin-left: auto;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.24);
+}
+.light-chip.is-ok {
+  color: rgba(255, 255, 255, 0.9);
+}
+.light-chip.is-ok .light-dot {
+  background: var(--dy-green);
+}
+.light-chip.is-fail {
+  color: var(--dy-red);
+}
+.light-chip.is-fail .light-dot {
+  background: var(--dy-red);
+}
+.light-chip.is-active {
+  color: #fff;
+}
+.light-chip.is-active .light-dot {
+  background: var(--dy-red);
+}
+
+/* Streamlined Settings Panel */
+.settings-panel {
+  flex-shrink: 0;
+  background: var(--dy-surface);
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+.setting-row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 12px 18px;
+  border-bottom: 1px solid var(--dy-line);
+}
+.adv-body .setting-row:last-child {
+  border-bottom: none;
+}
+
+.row-label {
+  width: 82px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  color: var(--dy-text-2);
   white-space: nowrap;
 }
 
-.probe-status.is-ok {
-  color: var(--el-color-success);
+.row-control {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.row-control .el-input {
+  flex: 1;
+  min-width: 0;
+}
+.row-control :deep(.el-button + .el-button) {
+  margin-left: 0;
 }
 
-.probe-status.is-fail {
-  color: var(--el-color-danger);
+.dir-icon-badge {
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--dy-text-3);
+}
+.dir-icon-badge.is-ok {
+  color: var(--dy-green);
+}
+.dir-icon-badge.is-fail {
+  color: var(--dy-red);
+}
+
+/* Visual Strategy Row */
+.strategy-controls {
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.seg-group {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px;
+  border-radius: 8px;
+  background: #161823;
+}
+.seg-btn {
+  height: 28px;
+  padding: 0 12px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--dy-text-2);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.seg-btn:hover {
+  color: #fff;
+}
+.seg-btn.is-active {
+  background: rgba(255, 255, 255, 0.14);
+  color: #fff;
+  font-weight: 600;
+}
+
+.stepper {
+  display: inline-flex;
+  align-items: center;
+  height: 34px;
+  border-radius: 8px;
+  background: #161823;
+  overflow: hidden;
+}
+.step-btn {
+  width: 30px;
+  height: 100%;
+  border: none;
+  background: transparent;
+  color: var(--dy-text-2);
+  font-size: 16px;
+  cursor: pointer;
+}
+.step-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+}
+.step-val {
+  width: 44px;
+  height: 100%;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
+  text-align: center;
+  -moz-appearance: textfield;
+}
+.step-val::-webkit-outer-spin-button,
+.step-val::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.cron-inline {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.preset-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.preset-group.is-disabled {
+  opacity: 0.4;
+}
+.preset-chip {
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--dy-line);
+  border-radius: 6px;
+  background: #161823;
+  color: var(--dy-text-2);
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.preset-chip:hover:not(:disabled) {
+  color: #fff;
+  border-color: rgba(255, 255, 255, 0.24);
+}
+.preset-chip.is-active {
+  background: rgba(254, 44, 85, 0.16);
+  border-color: rgba(254, 44, 85, 0.5);
+  color: #fff;
+}
+.preset-chip:disabled {
+  cursor: not-allowed;
+}
+
+/* Collapsible Advanced */
+.adv-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 18px;
+  font-size: 12.5px;
+  color: var(--dy-text-2);
+  cursor: pointer;
+  user-select: none;
+}
+.adv-toggle:hover {
+  background: rgba(255, 255, 255, 0.03);
+  color: #fff;
+}
+.adv-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.adv-badge {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+  font-size: 11px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.adv-body {
+  border-top: 1px solid var(--dy-line);
+  background: rgba(0, 0, 0, 0.14);
+}
+
+.key-controls {
+  flex-wrap: nowrap;
+}
+
+.dur-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--dy-text-2);
+}
+.dur-input {
+  width: 56px;
+  height: 28px;
+  border: 1px solid var(--dy-line-strong);
+  border-radius: 6px;
+  background: #161823;
+  color: #fff;
+  text-align: center;
+  font-size: 12.5px;
+  outline: none;
+}
+
+.rules-col {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+.rule-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.seg-btn.is-sm {
+  height: 24px;
+  padding: 0 8px;
+  font-size: 11.5px;
+}
+.rule-del {
+  width: 24px;
+  height: 24px;
+  border: none;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--dy-text-2);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.rule-del:hover {
+  background: rgba(254, 44, 85, 0.2);
+  color: var(--dy-red);
 }
 
 .log-area {
   flex: 1;
-  min-height: 0;
+  min-height: 220px;
   display: flex;
 }
-
 .log-area > * {
   width: 100%;
+}
+
+.doc-code {
+  margin: 0;
+  padding: 14px;
+  border-radius: 8px;
+  background: var(--dy-terminal);
+  color: rgba(255, 255, 255, 0.88);
+  font-size: 12.5px;
+  line-height: 1.6;
+  overflow-x: auto;
+  white-space: pre;
+}
+
+.dialog-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+@media (max-width: 980px) {
+  .visual-strip {
+    flex-wrap: wrap;
+    gap: 16px;
+  }
+  .strip-divider {
+    display: none;
+  }
+  .lights-widget {
+    width: 100%;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
 }
 
 @media (max-width: 900px) {
   .task-page {
     height: auto;
-    overflow: visible;
   }
-
-  .settings-grid {
-    grid-template-columns: 1fr;
-  }
-
-  .field-span-2 {
-    grid-column: span 1;
-  }
-
-  .card-header .muted {
-    display: none;
-  }
-
   .log-area {
     flex: none;
     height: 360px;
+  }
+}
+
+@media (max-width: 640px) {
+  .visual-strip {
+    padding: 14px;
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .donut-widget {
+    width: 100%;
+    justify-content: flex-start;
+  }
+  .donut-legend {
+    flex-direction: row;
+    gap: 14px;
+  }
+  .timeline-widget {
+    width: 100%;
+    min-width: 0;
+  }
+  .lights-widget {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .setting-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    padding: 12px 14px;
+  }
+  .row-label {
+    width: auto;
+  }
+  .key-controls {
+    flex-wrap: wrap;
   }
 }
 </style>
