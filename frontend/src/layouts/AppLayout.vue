@@ -191,6 +191,7 @@ onUnmounted(() => {
 }
 .dy-shell.is-task-page {
   height: 100vh;
+  height: 100dvh;
   overflow: hidden;
 }
 
@@ -530,7 +531,7 @@ onUnmounted(() => {
   .dy-header {
     height: auto;
     min-height: 52px;
-    padding: 10px 14px;
+    padding: calc(10px + env(safe-area-inset-top, 0px)) 14px 10px;
     flex-wrap: wrap;
     gap: 10px;
   }
@@ -549,7 +550,7 @@ onUnmounted(() => {
   }
   .dy-content,
   .dy-content.is-task-content {
-    padding: 14px 12px calc(var(--dy-bottomnav-h) + 24px);
+    padding: 14px 12px calc(var(--dy-bottomnav-h) + env(safe-area-inset-bottom, 0px) + 24px);
   }
   .dy-bottom-nav {
     position: fixed;
@@ -557,8 +558,8 @@ onUnmounted(() => {
     right: 0;
     bottom: 0;
     z-index: 35;
-    height: var(--dy-bottomnav-h);
-    padding: 0 8px env(safe-area-inset-bottom, 0);
+    height: calc(var(--dy-bottomnav-h) + env(safe-area-inset-bottom, 0px));
+    padding: 0 8px env(safe-area-inset-bottom, 0px);
     display: flex;
     align-items: center;
     justify-content: space-around;

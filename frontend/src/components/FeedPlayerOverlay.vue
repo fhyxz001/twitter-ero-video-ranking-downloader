@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import type { AuthorRelation } from '@/api'
 import { fmtCount, fmtDuration, fmtRelativeTime, safeHttpUrl } from '@/utils/format'
 import AppIcon from '@/components/AppIcon.vue'
+import ModernVideoPlayer from '@/components/ModernVideoPlayer.vue'
 
 export interface FeedSlideItem {
   id: string
@@ -48,11 +49,17 @@ const emit = defineEmits<{
 }>()
 
 const currentIndex = ref(0)
-const videoEl = ref<HTMLVideoElement | null>(null)
+const playerRef = ref<InstanceType<typeof ModernVideoPlayer> | null>(null)
+const videoError = ref('')
 const isMuted = ref(localStorage.getItem(PREF_MUTE) === '1')
 const isLoop = ref(localStorage.getItem(PREF_LOOP) !== '0')
 const playbackRate = ref(Number(localStorage.getItem(PREF_RATE)) || 1)
+const dragOffsetY = ref(0)
+const isDragging = ref(false)
 let wheelLock = false
+let touchStartY = 0
+let touchStartX = 0
+let touchTracking = false
 
 const currentItem = computed(() => props.items[currentIndex.value] || null)
 const nextItem = computed(() => props.items[currentIndex.value + 1] || null)
@@ -60,14 +67,6 @@ const hasPrev = computed(() => currentIndex.value > 0)
 const hasNext = computed(() => currentIndex.value < props.items.length - 1)
 const safeTweetUrl = computed(() => safeHttpUrl(currentItem.value?.tweetUrl))
 const safeAuthorUrl = computed(() => safeHttpUrl(currentItem.value?.authorUrl))
-
-function applyPrefs() {
-  const el = videoEl.value
-  if (!el) return
-  el.muted = isMuted.value
-  el.loop = isLoop.value
-  el.playbackRate = playbackRate.value
-}
 
 function go(delta: number) {
   const next = currentIndex.value + delta
@@ -86,24 +85,21 @@ function close() {
 function toggleMute() {
   isMuted.value = !isMuted.value
   localStorage.setItem(PREF_MUTE, isMuted.value ? '1' : '0')
-  applyPrefs()
 }
 
 function toggleLoop() {
   isLoop.value = !isLoop.value
   localStorage.setItem(PREF_LOOP, isLoop.value ? '1' : '0')
-  applyPrefs()
 }
 
 function cycleSpeed() {
   const idx = SPEEDS.indexOf(playbackRate.value)
   playbackRate.value = SPEEDS[(idx + 1) % SPEEDS.length]
   localStorage.setItem(PREF_RATE, String(playbackRate.value))
-  applyPrefs()
 }
 
 function captureCurrent() {
-  const el = videoEl.value
+  const el = playerRef.value?.getVideoEl()
   const item = currentItem.value
   if (!el || !item || !el.videoWidth || !el.videoHeight) {
     ElMessage.warning('视频画面尚未加载')
@@ -141,6 +137,62 @@ function onWheel(e: WheelEvent) {
   }, 360)
 }
 
+function onTouchStart(e: TouchEvent) {
+  if (!props.modelValue || e.touches.length !== 1) return
+  const target = e.target as HTMLElement | null
+  // 不劫持右侧按钮栏、顶部按钮、链接或播放器控件触摸
+  if (
+    target?.closest(
+      '.feed-rail, .feed-close, .feed-nav, a, button, .art-bottom, .art-controls, .art-progress, .art-settings, .art-setting-panel, .art-contextmenus'
+    )
+  ) {
+    return
+  }
+  const t = e.touches[0]
+  // 若点在底部控制条区域（约 64px），保留给播放器拖动进度条
+  if (t.clientY > window.innerHeight - 64) return
+  touchStartY = t.clientY
+  touchStartX = t.clientX
+  touchTracking = true
+  isDragging.value = false
+  dragOffsetY.value = 0
+}
+
+function onTouchMove(e: TouchEvent) {
+  if (!touchTracking || e.touches.length !== 1) return
+  const t = e.touches[0]
+  const dy = t.clientY - touchStartY
+  const dx = t.clientX - touchStartX
+  if (!isDragging.value) {
+    if (Math.abs(dx) > Math.abs(dy) && Math.abs(dx) > 10) {
+      touchTracking = false
+      return
+    }
+    if (Math.abs(dy) < 12) return
+    isDragging.value = true
+  }
+  e.preventDefault()
+  // 边缘阻力阻尼，让滑动反馈更接近原生抖音
+  const atEdge = (dy > 0 && !hasPrev.value) || (dy < 0 && !hasNext.value)
+  dragOffsetY.value = Math.max(-180, Math.min(180, atEdge ? dy * 0.28 : dy * 0.72))
+}
+
+function onTouchEnd(e: TouchEvent) {
+  if (!touchTracking) return
+  touchTracking = false
+  const endY = e.changedTouches[0]?.clientY ?? touchStartY
+  const dy = endY - touchStartY
+  const wasDragging = isDragging.value
+  isDragging.value = false
+  dragOffsetY.value = 0
+  if (!wasDragging) return
+  if (dy < -55 && hasNext.value) {
+    go(1)
+  } else if (dy > 55 && hasPrev.value) {
+    go(-1)
+  }
+}
+
 function onKeydown(e: KeyboardEvent) {
   if (!props.modelValue) return
   if (e.key === 'Escape') {
@@ -154,45 +206,49 @@ function onKeydown(e: KeyboardEvent) {
   } else if (e.key.toLowerCase() === 'm') {
     toggleMute()
   } else if (e.key === ' ') {
-    if (videoEl.value) {
+    if (playerRef.value) {
       e.preventDefault()
-      if (videoEl.value.paused) videoEl.value.play().catch(() => {})
-      else videoEl.value.pause()
+      playerRef.value.togglePlay()
     }
   }
 }
 
+function onVolumeChange(muted: boolean) {
+  isMuted.value = muted
+  localStorage.setItem(PREF_MUTE, muted ? '1' : '0')
+}
+
+function onRateChange(rate: number) {
+  playbackRate.value = rate
+  localStorage.setItem(PREF_RATE, String(rate))
+}
+
+function onPlayerError(message: string) {
+  videoError.value = message || (currentItem.value?.videoUrl ? '视频加载失败，请检查网络/代理或打开原帖查看' : '未获取到视频播放地址')
+}
+
 watch(
   () => props.modelValue,
-  async (open) => {
+  (open) => {
     if (open) {
       currentIndex.value = Math.min(Math.max(0, props.startIndex ?? 0), Math.max(0, props.items.length - 1))
+      videoError.value = currentItem.value?.videoUrl ? '' : '未获取到视频播放地址'
       document.body.style.overflow = 'hidden'
       window.addEventListener('keydown', onKeydown)
-      await nextTick()
-      applyPrefs()
-      videoEl.value?.play().catch(() => {})
     } else {
       document.body.style.overflow = ''
       window.removeEventListener('keydown', onKeydown)
-      if (videoEl.value) {
-        videoEl.value.pause()
-        videoEl.value.src = ''
-      }
+      videoError.value = ''
+      playerRef.value?.pause()
     }
   }
 )
 
-watch(currentItem, async () => {
+watch(currentItem, (item) => {
   if (!props.modelValue) return
+  videoError.value = item?.videoUrl ? '' : '未获取到视频播放地址'
   if (currentIndex.value >= props.items.length && props.items.length > 0) {
     currentIndex.value = props.items.length - 1
-  }
-  await nextTick()
-  if (videoEl.value) {
-    videoEl.value.load()
-    applyPrefs()
-    videoEl.value.play().catch(() => {})
   }
 })
 
@@ -204,7 +260,15 @@ onBeforeUnmount(() => {
 
 <template>
   <Teleport to="body">
-    <div v-if="modelValue && currentItem" class="feed-overlay" @wheel.prevent="onWheel">
+    <div
+      v-if="modelValue && currentItem"
+      class="feed-overlay"
+      @wheel.prevent="onWheel"
+      @touchstart.passive="onTouchStart"
+      @touchmove="onTouchMove"
+      @touchend.passive="onTouchEnd"
+      @touchcancel.passive="onTouchEnd"
+    >
       <button type="button" class="feed-close" title="关闭 (Esc)" @click="close">
         <AppIcon name="x" :size="22" />
       </button>
@@ -214,20 +278,33 @@ onBeforeUnmount(() => {
       </div>
 
       <!-- Center Video Stage -->
-      <div class="feed-stage">
-        <video
-          ref="videoEl"
-          controls
-          playsinline
-          crossorigin="anonymous"
-          preload="auto"
-          :poster="currentItem.posterUrl"
+      <div
+        class="feed-stage"
+        :class="{ 'is-dragging': isDragging }"
+        :style="dragOffsetY ? { transform: `translate3d(0, ${dragOffsetY}px, 0)` } : undefined"
+      >
+        <ModernVideoPlayer
+          v-if="currentItem.videoUrl"
+          ref="playerRef"
           :src="currentItem.videoUrl"
+          :poster="currentItem.posterUrl"
           :muted="isMuted"
           :loop="isLoop"
-          class="feed-video"
-          @loadedmetadata="applyPrefs"
+          :playback-rate="playbackRate"
+          :autoplay="true"
+          :hotkey="false"
+          :fullscreen-web="false"
+          :flip="false"
+          preload="auto"
+          @volume-change="onVolumeChange"
+          @rate-change="onRateChange"
+          @canplay="videoError = ''"
+          @error="onPlayerError"
         />
+        <div v-if="videoError" class="feed-error">
+          <AppIcon name="alert-circle" :size="22" />
+          <span>{{ videoError }}</span>
+        </div>
 
         <!-- Hidden preload for next slide -->
         <video
@@ -369,22 +446,25 @@ onBeforeUnmount(() => {
   position: fixed;
   inset: 0;
   z-index: 2500;
+  height: 100vh;
+  height: 100dvh;
   background: #0d0e14;
   display: flex;
   align-items: center;
   justify-content: center;
+  overscroll-behavior: contain;
 }
 
 .feed-close {
   position: fixed;
-  top: 20px;
-  left: 20px;
+  top: calc(16px + env(safe-area-inset-top, 0px));
+  left: 16px;
   z-index: 10;
   width: 42px;
   height: 42px;
   border-radius: 50%;
   border: none;
-  background: rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.14);
   color: #fff;
   display: inline-flex;
   align-items: center;
@@ -392,34 +472,49 @@ onBeforeUnmount(() => {
   cursor: pointer;
 }
 .feed-close:hover {
-  background: rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.24);
 }
 
 .feed-counter {
   position: fixed;
-  top: 26px;
-  left: 76px;
+  top: calc(26px + env(safe-area-inset-top, 0px));
+  left: 72px;
   z-index: 10;
   font-size: 13px;
-  color: rgba(255, 255, 255, 0.65);
+  color: rgba(255, 255, 255, 0.72);
 }
 
 .feed-stage {
   position: relative;
   width: min(82vw, 1120px);
   height: 92vh;
+  height: 92dvh;
   border-radius: 14px;
   overflow: hidden;
   background: #000;
   display: flex;
   align-items: center;
   justify-content: center;
+  transition: transform 0.22s ease;
+  touch-action: pan-x;
 }
-.feed-video {
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-  background: #000;
+.feed-stage.is-dragging {
+  transition: none;
+}
+.feed-error {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px;
+  background: rgba(12, 14, 22, 0.9);
+  color: rgba(255, 255, 255, 0.78);
+  font-size: 13.5px;
+  text-align: center;
 }
 .feed-preload {
   position: absolute;
@@ -433,7 +528,8 @@ onBeforeUnmount(() => {
   position: absolute;
   left: 18px;
   right: 84px;
-  bottom: 56px;
+  bottom: 72px;
+  z-index: 15;
   pointer-events: none;
   text-shadow: 0 1px 6px rgba(0, 0, 0, 0.85);
 }
@@ -575,14 +671,25 @@ onBeforeUnmount(() => {
   .feed-stage {
     width: 100vw;
     height: 100vh;
+    height: 100dvh;
     border-radius: 0;
+  }
+  .feed-caption {
+    left: 14px;
+    right: 72px;
+    bottom: calc(82px + env(safe-area-inset-bottom, 0px));
   }
   .feed-rail {
     right: 10px;
-    bottom: 84px;
+    bottom: calc(88px + env(safe-area-inset-bottom, 0px));
     top: auto;
     transform: none;
-    max-height: 62vh;
+    max-height: calc(100dvh - 168px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+    gap: 6px;
+  }
+  .rail-circle {
+    width: 34px;
+    height: 34px;
   }
   .feed-nav {
     display: none;

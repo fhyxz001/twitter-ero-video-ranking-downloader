@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import type { AuthorRelation } from '@/api'
 import { fmtCount, fmtDuration, fmtRelativeTime, safeHttpUrl } from '@/utils/format'
 import AppIcon from '@/components/AppIcon.vue'
+import ModernVideoPlayer from '@/components/ModernVideoPlayer.vue'
 
 const PREF_MUTE = 'dy_player_muted'
 const PREF_RATE = 'dy_player_rate'
@@ -49,7 +50,8 @@ const emit = defineEmits<{
   (e: 'ignore'): void
 }>()
 
-const videoEl = ref<HTMLVideoElement | null>(null)
+const playerRef = ref<InstanceType<typeof ModernVideoPlayer> | null>(null)
+const videoError = ref('')
 const isMuted = ref(localStorage.getItem(PREF_MUTE) === '1')
 const isLoop = ref(localStorage.getItem(PREF_LOOP) !== '0')
 const playbackRate = ref(Number(localStorage.getItem(PREF_RATE)) || 1)
@@ -59,41 +61,34 @@ const safeAuthorUrl = computed(() => safeHttpUrl(props.authorUrl))
 const durationLabel = computed(() => fmtDuration(props.duration))
 const relativeTimeLabel = computed(() => fmtRelativeTime(props.postedAt))
 
-function applyPrefs() {
-  const el = videoEl.value
-  if (!el) return
-  el.muted = isMuted.value
-  el.loop = isLoop.value
-  el.playbackRate = playbackRate.value
-}
-
 function toggleMute() {
   isMuted.value = !isMuted.value
   localStorage.setItem(PREF_MUTE, isMuted.value ? '1' : '0')
-  applyPrefs()
 }
 
 function toggleLoop() {
   isLoop.value = !isLoop.value
   localStorage.setItem(PREF_LOOP, isLoop.value ? '1' : '0')
-  applyPrefs()
 }
 
 function cycleSpeed() {
   const idx = SPEEDS.indexOf(playbackRate.value)
   playbackRate.value = SPEEDS[(idx + 1) % SPEEDS.length]
   localStorage.setItem(PREF_RATE, String(playbackRate.value))
-  applyPrefs()
 }
 
-function onVolumeChange() {
-  if (!videoEl.value) return
-  isMuted.value = videoEl.value.muted
-  localStorage.setItem(PREF_MUTE, isMuted.value ? '1' : '0')
+function onVolumeChange(muted: boolean) {
+  isMuted.value = muted
+  localStorage.setItem(PREF_MUTE, muted ? '1' : '0')
+}
+
+function onRateChange(rate: number) {
+  playbackRate.value = rate
+  localStorage.setItem(PREF_RATE, String(rate))
 }
 
 function captureCurrentFrame() {
-  const el = videoEl.value
+  const el = playerRef.value?.getVideoEl()
   if (!el || !el.videoWidth || !el.videoHeight) {
     ElMessage.warning('视频画面尚未加载，请稍后重试')
     return
@@ -141,37 +136,29 @@ function handleKeydown(event: KeyboardEvent) {
   }
 }
 
-async function restartPlayback() {
-  await nextTick()
-  if (videoEl.value) {
-    videoEl.value.load()
-    applyPrefs()
-    videoEl.value.play().catch(() => {})
-  }
+function onPlayerError(message: string) {
+  videoError.value = message || (props.videoUrl ? '视频加载失败，请检查网络/代理或点击“原帖”查看' : '未获取到视频播放地址')
 }
 
 watch(
   () => props.modelValue,
-  async (open) => {
+  (open) => {
     if (open) {
+      videoError.value = props.videoUrl ? '' : '未获取到视频播放地址'
       window.addEventListener('keydown', handleKeydown)
-      await restartPlayback()
     } else {
       window.removeEventListener('keydown', handleKeydown)
-      if (videoEl.value) {
-        videoEl.value.pause()
-        videoEl.value.src = ''
-        videoEl.value.poster = ''
-      }
+      videoError.value = ''
+      playerRef.value?.pause()
     }
   }
 )
 
 watch(
   () => props.videoUrl,
-  async (nextUrl) => {
-    if (props.modelValue && nextUrl) {
-      await restartPlayback()
+  (url) => {
+    if (props.modelValue) {
+      videoError.value = url ? '' : '未获取到视频播放地址'
     }
   }
 )
@@ -204,20 +191,25 @@ function close() {
     </div>
 
     <div class="video-stage">
-      <video
-        ref="videoEl"
-        controls
-        playsinline
-        crossorigin="anonymous"
-        preload="metadata"
-        :poster="posterUrl"
+      <ModernVideoPlayer
+        v-if="modelValue && videoUrl"
+        ref="playerRef"
         :src="videoUrl"
+        :poster="posterUrl"
         :muted="isMuted"
         :loop="isLoop"
-        class="preview-video"
-        @volumechange="onVolumeChange"
-        @loadedmetadata="applyPrefs"
+        :playback-rate="playbackRate"
+        :autoplay="true"
+        preload="metadata"
+        @volume-change="onVolumeChange"
+        @rate-change="onRateChange"
+        @canplay="videoError = ''"
+        @error="onPlayerError"
       />
+      <div v-if="videoError" class="video-error">
+        <AppIcon name="alert-circle" :size="20" />
+        <span>{{ videoError }}</span>
+      </div>
     </div>
 
     <div class="preview-toolbar">
@@ -346,15 +338,28 @@ function close() {
 }
 
 .video-stage {
+  position: relative;
   border-radius: 8px;
   overflow: hidden;
   background: #000;
-}
-.preview-video {
   width: 100%;
-  max-height: 68vh;
-  display: block;
-  background: #000;
+  height: min(64vh, 540px);
+  min-height: 260px;
+}
+.video-error {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 20px;
+  background: rgba(12, 14, 22, 0.9);
+  color: var(--dy-text-2);
+  font-size: 13px;
+  text-align: center;
 }
 
 .preview-toolbar {
@@ -440,6 +445,10 @@ function close() {
 }
 
 @media (max-width: 640px) {
+  .video-stage {
+    height: min(56vh, 420px);
+    min-height: 220px;
+  }
   .pstat-hint {
     display: none;
   }

@@ -177,6 +177,15 @@ function fmtSize(b: number): string {
 @media (hover: none) {
   .card-check {
     opacity: 0.9;
+    width: 26px;
+    height: 26px;
+  }
+  .op-link {
+    padding: 4px 2px;
+    font-size: 12px;
+  }
+  .source-icon {
+    padding: 4px;
   }
 }
 

@@ -58,6 +58,7 @@ const downloadingFeedId = ref<string | null>(null)
 
 const settingsOpen = ref(false)
 const settingsPerPage = ref<number>(30)
+const mobileFiltersOpen = ref(false)
 const historyOpen = ref(false)
 const previewOpen = ref(false)
 const previewItemId = ref<string | null>(null)
@@ -86,6 +87,18 @@ const discoverRanges = [
   { code: 'trending', name: '飙升' },
   { code: 'random', name: '随机' },
 ]
+
+const activeFilterCount = computed(() => {
+  let n = 0
+  if (selectedCategory.value) n += 1
+  if (sortMode.value !== 'default') n += 1
+  if (minDuration.value > 0) n += 1
+  if (onlyUndownloaded.value) n += 1
+  if (onlyFollowed.value) n += 1
+  if (authorFilter.value) n += 1
+  if (showHidden.value) n += 1
+  return n
+})
 
 const isSsrTab = computed(() =>
   discoverRanges.some((r) => r.code === currentRange.value)
@@ -714,7 +727,24 @@ onBeforeUnmount(() => {
     </div>
 
     <!-- Compact Secondary Filter & Action Bar -->
-    <div class="sub-filter-bar">
+    <div class="sub-filter-bar" :class="{ 'is-mobile-open': mobileFiltersOpen }">
+      <div class="mobile-filter-head">
+        <button
+          type="button"
+          class="filter-chip mobile-filter-toggle"
+          :class="{ 'is-active': mobileFiltersOpen || activeFilterCount > 0 }"
+          @click="mobileFiltersOpen = !mobileFiltersOpen"
+        >
+          <AppIcon name="sliders" :size="12" />
+          <span>筛选{{ activeFilterCount > 0 ? ` (${activeFilterCount})` : '' }}</span>
+          <AppIcon :name="mobileFiltersOpen ? 'chevron-up' : 'chevron-down'" :size="12" />
+        </button>
+        <span class="mobile-head-meta">
+          <template v-if="loading">加载中…</template>
+          <template v-else>{{ visibleItems.length }} / {{ items.length }}</template>
+        </span>
+      </div>
+
       <div class="sub-filters">
         <el-select v-model="selectedCategory" size="small" style="width: 112px;" @change="onCategoryChange">
           <el-option v-for="c in categories" :key="c.slug" :label="c.label" :value="c.slug" />
@@ -978,7 +1008,7 @@ onBeforeUnmount(() => {
       </div>
     </Transition>
 
-    <el-dialog v-model="settingsOpen" title="远程视频设置" width="400px">
+    <el-dialog v-model="settingsOpen" title="远程视频设置" width="min(400px, 94vw)">
       <el-form label-width="96px">
         <el-form-item label="每次加载数量">
           <el-select v-model="settingsPerPage" style="width: 100%;">
@@ -1099,6 +1129,10 @@ onBeforeUnmount(() => {
   background: var(--dy-line-strong);
   margin: 0 2px;
   flex-shrink: 0;
+}
+
+.mobile-filter-head {
+  display: none;
 }
 
 .rank-bar-actions,
@@ -1242,8 +1276,14 @@ onBeforeUnmount(() => {
 }
 
 @media (hover: none) {
-  .wf-check {
+  .wf-check,
+  .wf-ignore-btn {
     opacity: 0.9;
+    width: 26px;
+    height: 26px;
+  }
+  .wf-ignore-btn {
+    left: 40px;
   }
 }
 
@@ -1535,6 +1575,49 @@ onBeforeUnmount(() => {
     padding: 0 10px;
     height: 32px;
   }
+  .rank-bar-actions {
+    width: 100%;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .rank-bar-actions::-webkit-scrollbar {
+    display: none;
+  }
+  .rank-bar-actions :deep(.el-button) {
+    flex-shrink: 0;
+  }
+  .mobile-filter-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .mobile-filter-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 28px;
+    padding: 0 10px;
+  }
+  .mobile-head-meta {
+    font-size: 12px;
+    color: var(--dy-text-3);
+  }
+  .sub-filters {
+    display: none;
+    width: 100%;
+  }
+  .sub-filter-bar.is-mobile-open .sub-filters {
+    display: flex;
+  }
+  .sub-actions {
+    margin-left: auto;
+  }
+  .mini-inline-btn {
+    height: 22px;
+    padding: 0 7px;
+    font-size: 11px;
+  }
   .wf-date {
     display: none;
   }
@@ -1545,11 +1628,11 @@ onBeforeUnmount(() => {
     gap: 14px;
   }
   .waterfall-page.has-dock .feed-footer {
-    padding-bottom: calc(var(--dy-bottomnav-h) + 84px);
+    padding-bottom: calc(var(--dy-bottomnav-h) + env(safe-area-inset-bottom, 0px) + 84px);
   }
   .back-top-btn {
     right: 14px;
-    bottom: calc(var(--dy-bottomnav-h) + 14px);
+    bottom: calc(var(--dy-bottomnav-h) + env(safe-area-inset-bottom, 0px) + 14px);
     width: 36px;
     height: 36px;
   }

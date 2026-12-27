@@ -1,0 +1,19 @@
+{
+  "name": "视频下载器",
+  "short_name": "视频下载器",
+  "description": "视频榜单浏览、沉浸刷片与本地媒体管理工具",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#161823",
+  "theme_color": "#161823",
+  "icons": [
+    {
+      "src": "/static/set.png",
+      "sizes": "200x200",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

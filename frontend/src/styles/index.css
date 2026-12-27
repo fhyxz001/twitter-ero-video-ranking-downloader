@@ -526,7 +526,7 @@ body {
 
 @media (max-width: 640px) {
   .floating-action-dock {
-    bottom: calc(var(--dy-bottomnav-h) + 12px);
+    bottom: calc(var(--dy-bottomnav-h) + env(safe-area-inset-bottom, 0px) + 12px);
     padding: 8px 10px 8px 12px;
     gap: 10px;
   }

@@ -9,6 +9,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "artplayer": "^5.4.0",
     "axios": "^1.7.9",
     "element-plus": "^2.9.1",
     "pinia": "^2.3.0",

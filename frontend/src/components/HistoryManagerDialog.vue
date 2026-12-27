@@ -338,4 +338,19 @@ watch(historyStatus, () => {
 .icon-link:hover {
   color: #fff;
 }
+
+@media (max-width: 560px) {
+  .mgr-item {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .mgr-time {
+    display: none;
+  }
+  .hmeta {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
 </style>

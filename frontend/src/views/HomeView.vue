@@ -845,19 +845,22 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px 12px;
+  flex-wrap: wrap;
   flex-shrink: 0;
 }
 .head-left {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
+  flex-shrink: 0;
 }
 .page-heading {
   margin: 0;
   font-size: 20px;
   font-weight: 600;
   color: var(--dy-text-1);
+  white-space: nowrap;
 }
 .head-state {
   display: inline-flex;
@@ -869,6 +872,7 @@ onBeforeUnmount(() => {
   background: rgba(255, 255, 255, 0.06);
   font-size: 12px;
   color: var(--dy-text-2);
+  white-space: nowrap;
 }
 .head-state.is-running {
   color: var(--dy-green);
@@ -878,6 +882,7 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
 }
 
 .dirty-dot {
