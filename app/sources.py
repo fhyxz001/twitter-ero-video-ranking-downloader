@@ -1,10 +1,13 @@
-"""多数据源扩展客户端：支持 Pektino（默认主源）、TwiIdol、TwiClip。
+"""多数据源扩展客户端：支持 Pektino（默认主源）、TwiIdol、TwiClip 及第一/二档扩展源。
 
 说明：
+- 已接入扩展源（详见 app/extra_sources.py）：redgifs、xxxtik、eporner、xvideos、xnxx
+  （均经 2026-12-29 只读实测，直链 MP4 且无需 Referer）。
 - CosXive (cosxive.net) 存在 18+ 年龄确认弹窗与 Cloudflare 拦截，且 robots.txt 禁用 /api/，
   按合规原则不绕过年龄门，暂不接入；TwiClip 聚合池中已间接包含部分 cosxive-* 条目。
+- hotbunny / porn4fans / perverzija / xgroovy 触发 Cloudflare JS 挑战，不绕过，暂不接入。
 - 各备用源启用独立限流（同域名请求间隔 ≥1s）、内存 TTL 缓存（15 分钟，随机流除外），
-  遇到 403/429/Cloudflare 验证页立即中止报错，避免重试风暴。
+  遇到 403/429/451/Cloudflare 验证页立即中止报错，避免重试风暴。
 - 单站失效不影响主源 Pektino，每个数据源均可独立开关。
 """
 import re
@@ -23,6 +26,23 @@ from app.config import (
     REQUEST_TIMEOUT,
     SOURCE_IDS,
     WATERFALL_SORT_OPTIONS,
+)
+from app.extra_sources import (
+    EXTRA_SOURCE_IDS,
+    EXTRA_SOURCE_SPECS,
+    LAZY_RESOLVE_SOURCES,
+    _cache_get,
+    _cache_set,
+    _check_blocked_response,
+    _cursor_get,
+    _cursor_set,
+    _friendly_source_error,
+    _sanitize_id,
+    _throttle,
+    clear_extra_caches,
+    fetch_extra_media,
+    probe_extra_source,
+    resolve_direct_media_url,
 )
 from app.media_api import (
     PROBE_TIMEOUT,
@@ -96,6 +116,7 @@ SOURCE_SPECS: Dict[str, dict] = {
         "supports_sort": ["default", "pv", "favorite", "newest", "duration_desc", "duration_asc"],
         "note": "多上游聚合池（含 Pektino/TwiXive/CosXive 等）；部分点赞为估算值，播放/下载时按需解析直链",
     },
+    **EXTRA_SOURCE_SPECS,
 }
 
 TWIIDOL_RANGE_MAP = {
@@ -126,74 +147,16 @@ TWICLIP_FIXED_PAGE_SIZES = {
 TWICLIP_DEFAULT_PAGE_SIZE = 40
 
 
-# ── 限流与内存缓存 ──
-_rate_lock = threading.Lock()
-_last_request_ts: Dict[str, float] = {}
-
+# ── 链接解析缓存 ──
 _cache_lock = threading.Lock()
-_list_cache: "OrderedDict[tuple, Tuple[float, List[dict], bool]]" = OrderedDict()
-_cursor_cache: "OrderedDict[tuple, object]" = OrderedDict()
 _source_link_cache: "OrderedDict[str, Tuple[float, Dict[str, str]]]" = OrderedDict()
 
 
 def clear_source_caches() -> None:
     """清空备用源内存缓存（主要供测试与手动刷新使用）。"""
+    clear_extra_caches()
     with _cache_lock:
-        _list_cache.clear()
-        _cursor_cache.clear()
         _source_link_cache.clear()
-
-
-def _throttle(host: str, min_interval: float = MIN_REQUEST_INTERVAL_SECONDS) -> None:
-    """对同一备用源域名保持至少 min_interval 秒的请求间隔。"""
-    wait = 0.0
-    with _rate_lock:
-        now = time.monotonic()
-        prev = _last_request_ts.get(host, 0.0)
-        elapsed = now - prev
-        if elapsed < min_interval:
-            wait = min_interval - elapsed
-            _last_request_ts[host] = prev + min_interval
-        else:
-            _last_request_ts[host] = now
-    if wait > 0:
-        time.sleep(wait)
-
-
-def _cache_get(key: tuple) -> Optional[Tuple[List[dict], bool]]:
-    now = time.monotonic()
-    with _cache_lock:
-        entry = _list_cache.get(key)
-        if not entry:
-            return None
-        expires_at, items, has_next = entry
-        if expires_at <= now:
-            _list_cache.pop(key, None)
-            return None
-        _list_cache.move_to_end(key)
-        return [dict(item) for item in items], has_next
-
-
-def _cache_set(key: tuple, items: List[dict], has_next: bool) -> None:
-    expires_at = time.monotonic() + CACHE_TTL_SECONDS
-    with _cache_lock:
-        _list_cache[key] = (expires_at, [dict(item) for item in items], has_next)
-        _list_cache.move_to_end(key)
-        while len(_list_cache) > MAX_CACHE_ENTRIES:
-            _list_cache.popitem(last=False)
-
-
-def _cursor_set(key: tuple, cursor: object) -> None:
-    with _cache_lock:
-        _cursor_cache[key] = cursor
-        _cursor_cache.move_to_end(key)
-        while len(_cursor_cache) > MAX_CACHE_ENTRIES:
-            _cursor_cache.popitem(last=False)
-
-
-def _cursor_get(key: tuple) -> object:
-    with _cache_lock:
-        return _cursor_cache.get(key)
 
 
 # ── 安全校验与规整工具 ──
@@ -205,11 +168,6 @@ def get_sources_info(enabled_sources: Optional[List[str]] = None) -> List[dict]:
         {**spec, "enabled": sid in enabled}
         for sid, spec in SOURCE_SPECS.items()
     ]
-
-
-def _sanitize_id(raw: object) -> str:
-    cleaned = _FS_UNSAFE_RE.sub("_", str(raw or "").strip()).strip("_")
-    return cleaned[:100]
 
 
 def _safe_allowed_media_url(value: object) -> str:
@@ -261,43 +219,6 @@ def _ts_ms_to_iso(ts: object) -> str:
         return datetime.fromtimestamp(value, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     except (OSError, OverflowError, ValueError):
         return ""
-
-
-def _friendly_source_error(site_name: str, exc: Exception) -> str:
-    msg = str(exc)[:300]
-    if isinstance(exc, requests.exceptions.ProxyError):
-        return (
-            f"{site_name}：{msg}（HTTP 代理连接失败：请确认代理地址与端口正确且部署环境可访问）"
-        )
-    if isinstance(
-        exc,
-        (
-            requests.exceptions.SSLError,
-            requests.exceptions.Timeout,
-            requests.exceptions.ConnectionError,
-        ),
-    ):
-        return (
-            f"{site_name}：{msg}（无法连通或连接超时：若当前网络无法直连，请配置可用的 HTTP 代理）"
-        )
-    return f"{site_name}：{msg}"
-
-
-def _check_blocked_response(resp: requests.Response, site_name: str) -> None:
-    """遇到 403/429 或 Cloudflare 验证页立即中止，不做绕过或重试。"""
-    status = resp.status_code
-    if status == 403:
-        raise ValueError(f"{site_name} 返回 403 拒绝访问，已停止请求（请稍后重试或关闭该数据源）")
-    if status == 429:
-        raise ValueError(f"{site_name} 返回 429 请求过于频繁，已停止请求（请稍后再试）")
-    cf_mitigated = (resp.headers.get("cf-mitigated") or "").lower()
-    if cf_mitigated == "challenge":
-        raise ValueError(f"{site_name} 触发 Cloudflare 验证，已停止请求")
-    content_type = (resp.headers.get("Content-Type") or "").lower()
-    if "html" in content_type:
-        snippet = (resp.text or "")[:1200]
-        if "Just a moment..." in snippet or "cf-browser-verification" in snippet:
-            raise ValueError(f"{site_name} 返回 Cloudflare 验证页，已停止请求")
 
 
 def _request_json(
@@ -691,6 +612,15 @@ def fetch_media_items(
             per_page=per_page,
             sort=sort,
         )
+    if src in EXTRA_SOURCE_IDS:
+        return fetch_extra_media(
+            proxies,
+            source=src,
+            ranking_range=ranking_range,
+            page=page,
+            per_page=per_page,
+            sort=sort,
+        )
 
     safe_cat = str(category or "").strip()
     if safe_cat not in ALLOWED_CATEGORY_SLUGS:
@@ -736,6 +666,8 @@ def probe_media_source(
     src = str(source or DEFAULT_SOURCE).strip().lower()
     if src == "pektino":
         return probe_pektino_source(proxies, timeout=timeout)
+    if src in EXTRA_SOURCE_IDS:
+        return probe_extra_source(proxies, src, timeout=timeout)
 
     started = time.monotonic()
     try:

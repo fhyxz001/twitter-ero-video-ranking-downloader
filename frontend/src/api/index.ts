@@ -22,7 +22,15 @@ export const ROOT_FOLDER_TOKEN = '__root__'
 
 // ===== Config / Status =====
 
-export type SourceId = 'pektino' | 'twiidol' | 'twiclip'
+export type SourceId =
+  | 'pektino'
+  | 'twiidol'
+  | 'twiclip'
+  | 'redgifs'
+  | 'xxxtik'
+  | 'eporner'
+  | 'xvideos'
+  | 'xnxx'
 
 export interface SourceInfo {
   id: SourceId
@@ -31,6 +39,7 @@ export interface SourceInfo {
   ranges: string[]
   supports_category: boolean
   supports_sort: string[]
+  range_labels?: Record<string, string>
   note: string
 }
 

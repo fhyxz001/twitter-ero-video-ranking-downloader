@@ -24,7 +24,7 @@ from app.config import (
 from app.history import get_author_sets, get_status_map, normalize_handle, record_video_status
 from app.logging_utils import append_log
 from app.media_api import USER_AGENT
-from app.sources import fetch_media_items
+from app.sources import LAZY_RESOLVE_SOURCES, fetch_media_items, resolve_direct_media_url
 
 MAX_DOWNLOAD_WORKERS = 3
 DOWNLOAD_ATTEMPTS = 2
@@ -195,12 +195,22 @@ def _download_one(
     meta: Optional[dict] = None,
 ) -> bool:
     target_dir.mkdir(parents=True, exist_ok=True)
-    video_ext = get_file_ext_from_url(video_url, ".mp4")
+    resolved_url = video_url
+    src = str((meta or {}).get("source") or "").strip().lower()
+    clip_id = str((meta or {}).get("source_clip_id") or "").strip()
+    if src in LAZY_RESOLVE_SOURCES and clip_id:
+        try:
+            resolved_url = resolve_direct_media_url(proxies, src, clip_id, force_refresh=True)
+        except Exception as exc:
+            append_log(f"解析直链失败（{src}/{clip_id}）：{exc}")
+            return False
+
+    video_ext = get_file_ext_from_url(resolved_url, ".mp4")
     thumb_ext = get_file_ext_from_url(thumbnail_url, ".jpg") if thumbnail_url else ".jpg"
     video_path = target_dir / f"{video_id}{video_ext}"
     thumb_path = target_dir / f"{video_id}{thumb_ext}"
 
-    ok_video, _ = download_binary(session, video_url, video_path, proxies)
+    ok_video, _ = download_binary(session, resolved_url, video_path, proxies)
     if not ok_video:
         return False
 

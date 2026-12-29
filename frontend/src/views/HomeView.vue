@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useConfigStore } from '@/stores/config'
 import { useStatusStore } from '@/stores/status'
-import { api, historyApi, type ArchiveMode, type CheckProxyResponse, type ExtraRule, type HistoryStats } from '@/api'
+import { api, historyApi, waterfallApi, type ArchiveMode, type CheckProxyResponse, type ExtraRule, type HistoryStats } from '@/api'
 import LogPanel from '@/components/LogPanel.vue'
 import HistoryManagerDialog from '@/components/HistoryManagerDialog.vue'
 import AppIcon from '@/components/AppIcon.vue'
@@ -21,19 +21,25 @@ const scheduleCron = ref('0 3 * * *')
 const rankingRange = ref('daily')
 const archiveMode = ref<ArchiveMode>('flat')
 const minDurationSeconds = ref(0)
-const defaultSource = ref('pektino')
-const enabledSources = ref<string[]>(['pektino', 'twiidol', 'twiclip'])
-const extraRules = ref<ExtraRule[]>([])
-const openApiKey = ref('')
-
-const sourceOptions = [
+const FALLBACK_SOURCES = [
   { label: 'Pektino', value: 'pektino' },
   { label: 'TwiIdol', value: 'twiidol' },
   { label: 'TwiClip', value: 'twiclip' },
+  { label: 'RedGIFs', value: 'redgifs' },
+  { label: 'XXXTik', value: 'xxxtik' },
+  { label: 'Eporner', value: 'eporner' },
+  { label: 'XVideos', value: 'xvideos' },
+  { label: 'XNXX', value: 'xnxx' },
 ]
 
+const defaultSource = ref('pektino')
+const sourceOptions = ref(FALLBACK_SOURCES)
+const enabledSources = ref<string[]>(FALLBACK_SOURCES.map((s) => s.value))
+const extraRules = ref<ExtraRule[]>([])
+const openApiKey = ref('')
+
 const enabledSourceOptions = computed(() =>
-  sourceOptions.filter((s) => enabledSources.value.includes(s.value))
+  sourceOptions.value.filter((s) => enabledSources.value.includes(s.value))
 )
 
 const historyStats = ref<HistoryStats>({ downloaded: 0, deleted: 0, ignored: 0, followed_authors: 0, blocked_authors: 0 })
@@ -185,7 +191,7 @@ function toggleEnabledSource(sourceId: string) {
       defaultSource.value = list[0]
     }
   } else {
-    enabledSources.value = sourceOptions
+    enabledSources.value = sourceOptions.value
       .map((s) => s.value)
       .filter((v) => v === sourceId || list.includes(v))
   }
@@ -229,7 +235,7 @@ const isDirty = computed(() => {
     Number(minDurationSeconds.value) !== (cfg.min_duration_seconds || 0) ||
     defaultSource.value !== (cfg.default_source || 'pektino') ||
     JSON.stringify(enabledSources.value) !==
-      JSON.stringify(cfg.enabled_sources || ['pektino', 'twiidol', 'twiclip']) ||
+      JSON.stringify(cfg.enabled_sources || sourceOptions.value.map((s) => s.value)) ||
     JSON.stringify(extraRules.value) !== JSON.stringify(cfg.extra_rules || []) ||
     openApiKey.value.trim() !== (cfg.open_api_key || '')
   )
@@ -242,7 +248,7 @@ const advancedActiveCount = computed(() => {
   if (isCustomCron.value) n += 1
   if (archiveMode.value !== 'flat') n += 1
   if (Number(minDurationSeconds.value) > 0) n += 1
-  if (enabledSources.value.length < sourceOptions.length) n += 1
+  if (enabledSources.value.length < sourceOptions.value.length) n += 1
   if (extraRules.value.length > 0) n += extraRules.value.length
   return n
 })
@@ -316,7 +322,7 @@ function populateForm() {
   defaultSource.value = config.default_source || 'pektino'
   enabledSources.value = config.enabled_sources?.length
     ? [...config.enabled_sources]
-    : ['pektino', 'twiidol', 'twiclip']
+    : sourceOptions.value.map((s) => s.value)
   extraRules.value = (config.extra_rules || []).map((r) => ({
     source: r.source || config.default_source || 'pektino',
     range: r.range,
@@ -460,8 +466,19 @@ watch(proxy, () => {
   checkResult.value = null
 })
 
+async function loadSourceOptions() {
+  try {
+    const res = await waterfallApi.sources()
+    if (res.sources?.length) {
+      sourceOptions.value = res.sources.map((s) => ({ label: s.label, value: s.id }))
+    }
+  } catch {
+    // keep fallback list
+  }
+}
+
 onMounted(async () => {
-  await configStore.load()
+  await Promise.all([configStore.load(), loadSourceOptions()])
   populateForm()
   validateDir()
   refreshStats()
@@ -840,7 +857,7 @@ onBeforeUnmount(() => {
                 {{ enabledSources.includes(s.value) ? '✓ ' : '' }}{{ s.label }}
               </button>
             </div>
-            <span class="source-hint">CosXive 含 18+ 年龄门，暂未接入</span>
+            <span class="source-hint">HotBunny/Porn4Fans/Perverzija/XGroovy 触发 CF 挑战，FikFap/PH 依赖 HLS，Erome 强校验 Referer，暂未接入</span>
           </div>
         </div>
 
@@ -1299,9 +1316,12 @@ onBeforeUnmount(() => {
 .seg-group {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
+  gap: 2px;
   padding: 3px;
   border-radius: 8px;
   background: #161823;
+  max-width: 100%;
 }
 .seg-btn {
   height: 28px;

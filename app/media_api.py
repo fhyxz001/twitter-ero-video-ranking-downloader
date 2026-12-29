@@ -499,14 +499,25 @@ def normalize_waterfall_item(item: dict) -> Optional[dict]:
     parsed = urlparse(video_url)
     if not video_id or parsed.scheme not in {"http", "https"} or not parsed.netloc:
         return None
-    tweet_url, tweet_account, author_url = extract_source_links(
-        item.get("tweet_url"), item.get("tweet_account") or item.get("author")
-    )
+    source = str(item.get("source") or "pektino").strip().lower() or "pektino"
+    if source in {"redgifs", "xxxtik", "eporner", "xvideos", "xnxx"}:
+        tweet_url = _safe_http_url(item.get("tweet_url"))
+        tweet_account = str(item.get("tweet_account") or item.get("author") or "").strip().lstrip("@")
+        author_url = _safe_http_url(item.get("author_url"))
+    else:
+        tweet_url, tweet_account, author_url = extract_source_links(
+            item.get("tweet_url"), item.get("tweet_account") or item.get("author")
+        )
+    raw_preview = str(item.get("preview_url") or "").strip()
+    if raw_preview.startswith("/api/waterfall/play/") and ".." not in raw_preview and "//" not in raw_preview:
+        preview_url = raw_preview
+    else:
+        preview_url = video_url
     thumb_parsed = urlparse(thumbnail_url)
     return {
         "id": video_id,
         "url": video_url,
-        "preview_url": video_url,
+        "preview_url": preview_url,
         "thumbnail": (
             thumbnail_url
             if thumb_parsed.scheme in {"http", "https"} and thumb_parsed.netloc
@@ -522,7 +533,7 @@ def normalize_waterfall_item(item: dict) -> Optional[dict]:
         "tweet_account": tweet_account or None,
         "author_url": author_url or None,
         "url_cd": str(item.get("url_cd", "")).strip() or None,
-        "source": str(item.get("source") or "pektino").strip().lower() or "pektino",
+        "source": source,
         "source_clip_id": str(item.get("source_clip_id") or "").strip() or None,
         "likes_estimated": bool(item.get("likes_estimated", False)),
     }

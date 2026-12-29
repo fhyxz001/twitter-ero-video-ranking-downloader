@@ -160,7 +160,10 @@ class SourcesParserTests(unittest.TestCase):
         }
         validated = config.validate_config(legacy)
         self.assertEqual(validated["default_source"], "pektino")
-        self.assertEqual(validated["enabled_sources"], ["pektino", "twiidol", "twiclip"])
+        self.assertEqual(
+            validated["enabled_sources"],
+            ["pektino", "twiidol", "twiclip", "redgifs", "xxxtik", "eporner", "xvideos", "xnxx"],
+        )
         self.assertEqual(validated["extra_rules"][0]["source"], "pektino")
 
         disabled = config.validate_config({

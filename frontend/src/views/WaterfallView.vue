@@ -103,22 +103,28 @@ const activeSourceInfo = computed<SourceInfo>(
     DEFAULT_SOURCES[0]
 )
 
-const allRankRanges = [
-  { code: 'daily', name: '日榜' },
-  { code: 'weekly', name: '周榜' },
-  { code: 'monthly', name: '月榜' },
-  { code: 'all', name: '总榜' },
-]
+const allRankRanges = computed(() => {
+  const labels = activeSourceInfo.value.range_labels || {}
+  return [
+    { code: 'daily', name: labels.daily || '日榜' },
+    { code: 'weekly', name: labels.weekly || '周榜' },
+    { code: 'monthly', name: labels.monthly || '月榜' },
+    { code: 'all', name: labels.all || '总榜' },
+  ]
+})
 
-const allDiscoverRanges = computed(() => [
-  { code: 'treasure', name: '宝藏发掘' },
-  { code: 'trending', name: currentSource.value === 'twiclip' ? '热门' : '飙升' },
-  { code: 'newest', name: '最新' },
-  { code: 'random', name: '随机' },
-])
+const allDiscoverRanges = computed(() => {
+  const labels = activeSourceInfo.value.range_labels || {}
+  return [
+    { code: 'treasure', name: labels.treasure || '宝藏发掘' },
+    { code: 'trending', name: labels.trending || (currentSource.value === 'twiclip' ? '热门' : '飙升') },
+    { code: 'newest', name: labels.newest || '最新' },
+    { code: 'random', name: labels.random || '随机' },
+  ]
+})
 
 const rankRanges = computed(() =>
-  allRankRanges.filter((r) => activeSourceInfo.value.ranges.includes(r.code))
+  allRankRanges.value.filter((r) => activeSourceInfo.value.ranges.includes(r.code))
 )
 
 const discoverRanges = computed(() =>
@@ -152,7 +158,7 @@ const activeFilterCount = computed(() => {
 
 const isFixedPageSize = computed(
   () =>
-    currentSource.value === 'twiclip' ||
+    ['twiclip', 'eporner', 'xvideos', 'xnxx'].includes(currentSource.value) ||
     (currentSource.value === 'pektino' &&
       ['treasure', 'trending', 'random'].includes(currentRange.value))
 )
@@ -1245,6 +1251,12 @@ onBeforeUnmount(() => {
   padding: 3px;
   border-radius: 10px;
   background: var(--dy-surface);
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.source-pills::-webkit-scrollbar {
+  display: none;
 }
 .source-pill {
   height: 28px;
