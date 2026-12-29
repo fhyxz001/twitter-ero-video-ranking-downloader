@@ -30,6 +30,7 @@ const props = defineProps<{
   authorUrl?: string | null
   authorRelation?: AuthorRelation
   urlCd?: string | null
+  sourceClipId?: string | null
   resolvingSource?: boolean
   showDownload?: boolean
   downloaded?: boolean
@@ -286,7 +287,7 @@ function close() {
           <AppIcon name="external" :size="13" />
           <span>原帖</span>
         </a>
-        <el-button v-else-if="urlCd" size="small" :loading="resolvingSource" @click="emit('resolve-source')">
+        <el-button v-else-if="urlCd || sourceClipId" size="small" :loading="resolvingSource" @click="emit('resolve-source')">
           获取原帖
         </el-button>
 

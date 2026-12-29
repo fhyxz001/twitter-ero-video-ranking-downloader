@@ -9,11 +9,12 @@ from pydantic import BaseModel
 
 from app.config import (
     ALLOWED_CATEGORY_SLUGS,
+    ALLOWED_SOURCES,
     ALLOWED_WATERFALL_PAGE_SIZES,
+    DEFAULT_SOURCE,
     POSTER_VIDEO_EXTS,
+    SOURCE_IDS,
     WATERFALL_CATEGORIES,
-    WATERFALL_RANGE_OPTIONS,
-    WATERFALL_SORT_OPTIONS,
     config_lock,
     get_current_config,
     load_config,
@@ -23,11 +24,15 @@ from app.config import (
 from app.downloader import build_proxies, download_items
 from app.history import get_author_sets, get_status_map, normalize_handle
 from app.logging_utils import append_log
-from app.media_api import (
-    fetch_movie_source_info,
-    fetch_pektino_media,
-    normalize_waterfall_item,
+from app.media_api import normalize_waterfall_item
+from app.sources import (
+    SOURCE_SPECS,
+    fetch_media_items,
+    get_sources_info,
+    resolve_source_links,
 )
+
+_ALLOWED_QUERY_SORTS = {"pv", "favorite", "newest", "duration_desc"}
 
 router = APIRouter()
 
@@ -72,6 +77,9 @@ class WaterfallItemIn(BaseModel):
     tweet_account: Optional[str] = None
     author_url: Optional[str] = None
     url_cd: Optional[str] = None
+    source: Optional[str] = None
+    source_clip_id: Optional[str] = None
+    likes_estimated: Optional[bool] = None
 
 
 class WaterfallDownloadRequest(BaseModel):
@@ -79,29 +87,64 @@ class WaterfallDownloadRequest(BaseModel):
     force: bool = False
 
 
+@router.get("/api/sources")
+def api_sources():
+    cfg = get_current_config()
+    enabled = cfg.get("enabled_sources") or list(SOURCE_IDS)
+    default_source = str(cfg.get("default_source", DEFAULT_SOURCE) or DEFAULT_SOURCE)
+    return JSONResponse({
+        "ok": True,
+        "default_source": default_source,
+        "sources": get_sources_info(enabled),
+    })
+
+
 @router.get("/api/waterfall")
-def api_waterfall(page: int = 1, range: str = "", category: str = "", sort: str = ""):
+def api_waterfall(
+    page: int = 1,
+    range: str = "",
+    category: str = "",
+    sort: str = "",
+    source: str = "",
+    seed: str = "",
+):
     cfg = get_current_config()
     per_page = int(cfg.get("waterfall_per_page", 30))
     safe_page = max(1, int(page))
+    enabled_sources = list(cfg.get("enabled_sources") or SOURCE_IDS)
+    default_source = str(cfg.get("default_source", DEFAULT_SOURCE) or DEFAULT_SOURCE).strip().lower()
+    active_source = str(source or default_source).strip().lower()
+    if active_source not in ALLOWED_SOURCES:
+        return JSONResponse({"ok": False, "error": f"不支持的数据源：{active_source}"}, status_code=400)
+    if active_source not in enabled_sources:
+        return JSONResponse(
+            {"ok": False, "error": f"数据源 {active_source} 已在设置中关闭"},
+            status_code=400,
+        )
+
+    spec = SOURCE_SPECS[active_source]
+    allowed_ranges = spec["ranges"]
     ranking_range = str(range or cfg.get("ranking_range", "daily")).strip()
-    if ranking_range not in WATERFALL_RANGE_OPTIONS:
-        ranking_range = "daily"
+    if ranking_range not in allowed_ranges:
+        ranking_range = "daily" if "daily" in allowed_ranges else allowed_ranges[0]
+
     safe_cat = str(category or "").strip()
-    if safe_cat not in ALLOWED_CATEGORY_SLUGS:
+    if not spec["supports_category"] or safe_cat not in ALLOWED_CATEGORY_SLUGS:
         safe_cat = ""
     safe_sort = str(sort or "").strip()
-    if safe_sort not in WATERFALL_SORT_OPTIONS:
+    if safe_sort not in _ALLOWED_QUERY_SORTS:
         safe_sort = ""
     proxies = build_proxies(str(cfg.get("proxy", "")).strip())
     try:
-        page_items, has_next = fetch_pektino_media(
+        page_items, has_next = fetch_media_items(
             proxies,
-            ranking_range,
+            source=active_source,
+            ranking_range=ranking_range,
             page=safe_page,
             per_page=per_page,
             category=safe_cat,
             sort=safe_sort,
+            seed=seed,
         )
         existing_ids = _existing_video_ids(resolve_download_root(cfg["download_root"]))
         raw_normalized = [
@@ -124,8 +167,10 @@ def api_waterfall(page: int = 1, range: str = "", category: str = "", sort: str 
 
         return JSONResponse({
             "ok": True,
+            "source": active_source,
+            "sources": get_sources_info(enabled_sources),
             "items": items,
-            "categories": WATERFALL_CATEGORIES,
+            "categories": WATERFALL_CATEGORIES if spec["supports_category"] else [],
             "config": {"per_page": per_page},
             "pagination": {
                 "page": safe_page,
@@ -134,7 +179,7 @@ def api_waterfall(page: int = 1, range: str = "", category: str = "", sort: str 
             },
         })
     except Exception as exc:
-        append_log(f"远程视频预览加载失败：{exc}")
+        append_log(f"远程视频预览加载失败（source={active_source}）：{exc}")
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=502)
 
 
@@ -156,17 +201,17 @@ def save_waterfall_settings(body: WaterfallSettingsRequest):
 
 
 @router.get("/api/waterfall/source")
-def api_waterfall_source(url_cd: str = ""):
-    """按 url_cd 补全单个视频的 X 原帖链接与作者主页链接。"""
+def api_waterfall_source(url_cd: str = "", source: str = "pektino", clip_id: str = ""):
+    """按 url_cd（Pektino）或 clip_id（TwiClip）补全单个视频的 X 原帖与作者主页链接。"""
     cfg = get_current_config()
     proxies = build_proxies(str(cfg.get("proxy", "")).strip())
     try:
-        info = fetch_movie_source_info(proxies, url_cd)
+        info = resolve_source_links(proxies, source=source, url_cd=url_cd, clip_id=clip_id)
         return JSONResponse({"ok": True, **info})
     except ValueError as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
     except Exception as exc:
-        append_log(f"获取原帖来源失败（url_cd={url_cd}）：{exc}")
+        append_log(f"获取原帖来源失败（source={source}, url_cd={url_cd}, clip_id={clip_id}）：{exc}")
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=502)
 
 

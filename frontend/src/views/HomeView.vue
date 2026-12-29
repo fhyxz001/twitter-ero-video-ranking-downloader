@@ -21,8 +21,20 @@ const scheduleCron = ref('0 3 * * *')
 const rankingRange = ref('daily')
 const archiveMode = ref<ArchiveMode>('flat')
 const minDurationSeconds = ref(0)
+const defaultSource = ref('pektino')
+const enabledSources = ref<string[]>(['pektino', 'twiidol', 'twiclip'])
 const extraRules = ref<ExtraRule[]>([])
 const openApiKey = ref('')
+
+const sourceOptions = [
+  { label: 'Pektino', value: 'pektino' },
+  { label: 'TwiIdol', value: 'twiidol' },
+  { label: 'TwiClip', value: 'twiclip' },
+]
+
+const enabledSourceOptions = computed(() =>
+  sourceOptions.filter((s) => enabledSources.value.includes(s.value))
+)
 
 const historyStats = ref<HistoryStats>({ downloaded: 0, deleted: 0, ignored: 0, followed_authors: 0, blocked_authors: 0 })
 const historyOpen = ref(false)
@@ -149,7 +161,8 @@ const ruleRangeOptions = [
   { label: '月榜', value: 'monthly' },
   { label: '总榜', value: 'all' },
   { label: '宝藏', value: 'treasure' },
-  { label: '飙升', value: 'trending' },
+  { label: '飙升/热门', value: 'trending' },
+  { label: '最新', value: 'newest' },
 ]
 
 const archiveModes: { label: string; value: ArchiveMode }[] = [
@@ -158,9 +171,34 @@ const archiveModes: { label: string; value: ArchiveMode }[] = [
   { label: '按作者', value: 'author' },
 ]
 
+function toggleEnabledSource(sourceId: string) {
+  const list = [...enabledSources.value]
+  const idx = list.indexOf(sourceId)
+  if (idx >= 0) {
+    if (list.length <= 1) {
+      ElMessage.warning('至少需要保留一个启用的数据源')
+      return
+    }
+    list.splice(idx, 1)
+    enabledSources.value = list
+    if (defaultSource.value === sourceId) {
+      defaultSource.value = list[0]
+    }
+  } else {
+    enabledSources.value = sourceOptions
+      .map((s) => s.value)
+      .filter((v) => v === sourceId || list.includes(v))
+  }
+}
+
 function addExtraRule() {
   if (extraRules.value.length >= 5) return
-  extraRules.value.push({ range: 'trending', max_downloads: 5, enabled: true })
+  extraRules.value.push({
+    source: defaultSource.value || 'pektino',
+    range: 'trending',
+    max_downloads: 5,
+    enabled: true,
+  })
 }
 
 function removeExtraRule(idx: number) {
@@ -189,6 +227,9 @@ const isDirty = computed(() => {
     rankingRange.value !== (cfg.ranking_range || 'daily') ||
     archiveMode.value !== (cfg.archive_mode || 'flat') ||
     Number(minDurationSeconds.value) !== (cfg.min_duration_seconds || 0) ||
+    defaultSource.value !== (cfg.default_source || 'pektino') ||
+    JSON.stringify(enabledSources.value) !==
+      JSON.stringify(cfg.enabled_sources || ['pektino', 'twiidol', 'twiclip']) ||
     JSON.stringify(extraRules.value) !== JSON.stringify(cfg.extra_rules || []) ||
     openApiKey.value.trim() !== (cfg.open_api_key || '')
   )
@@ -201,6 +242,7 @@ const advancedActiveCount = computed(() => {
   if (isCustomCron.value) n += 1
   if (archiveMode.value !== 'flat') n += 1
   if (Number(minDurationSeconds.value) > 0) n += 1
+  if (enabledSources.value.length < sourceOptions.length) n += 1
   if (extraRules.value.length > 0) n += extraRules.value.length
   return n
 })
@@ -271,7 +313,16 @@ function populateForm() {
   rankingRange.value = config.ranking_range || 'daily'
   archiveMode.value = config.archive_mode || 'flat'
   minDurationSeconds.value = config.min_duration_seconds || 0
-  extraRules.value = (config.extra_rules || []).map((r) => ({ ...r }))
+  defaultSource.value = config.default_source || 'pektino'
+  enabledSources.value = config.enabled_sources?.length
+    ? [...config.enabled_sources]
+    : ['pektino', 'twiidol', 'twiclip']
+  extraRules.value = (config.extra_rules || []).map((r) => ({
+    source: r.source || config.default_source || 'pektino',
+    range: r.range,
+    max_downloads: r.max_downloads,
+    enabled: r.enabled,
+  }))
   openApiKey.value = config.open_api_key || ''
 }
 
@@ -346,7 +397,10 @@ async function saveAll() {
       ranking_range: rankingRange.value || 'daily',
       archive_mode: archiveMode.value,
       min_duration_seconds: Math.max(0, Number(minDurationSeconds.value) || 0),
+      default_source: defaultSource.value || 'pektino',
+      enabled_sources: [...enabledSources.value],
       extra_rules: extraRules.value.map((r) => ({
+        source: r.source || defaultSource.value || 'pektino',
         range: r.range,
         max_downloads: Math.max(1, Number(r.max_downloads) || 1),
         enabled: r.enabled,
@@ -390,7 +444,7 @@ async function checkProxy() {
   checking.value = true
   checkResult.value = null
   try {
-    checkResult.value = await api.checkProxy(proxy.value.trim())
+    checkResult.value = await api.checkProxy(proxy.value.trim(), defaultSource.value)
   } catch {
     // handled
   } finally {
@@ -533,6 +587,10 @@ onBeforeUnmount(() => {
         </div>
         <div v-else class="tl-meta">
           <span class="tl-chip">
+            <AppIcon name="globe" :size="12" />
+            {{ sourceOptions.find((s) => s.value === defaultSource)?.label || defaultSource }}
+          </span>
+          <span class="tl-chip">
             <AppIcon name="flame" :size="12" />
             {{ ranges.find((r) => r.value === rankingRange)?.label }}
           </span>
@@ -642,6 +700,20 @@ onBeforeUnmount(() => {
           <span>策略</span>
         </div>
         <div class="row-control strategy-controls">
+          <!-- Default Source Switch -->
+          <div class="seg-group" role="radiogroup" aria-label="默认数据源">
+            <button
+              v-for="s in enabledSourceOptions"
+              :key="s.value"
+              type="button"
+              class="seg-btn"
+              :class="{ 'is-active': defaultSource === s.value }"
+              @click="defaultSource = s.value"
+            >
+              {{ s.label }}
+            </button>
+          </div>
+
           <!-- Visual Range Segmented Switch -->
           <div class="seg-group" role="radiogroup" aria-label="排行榜范围">
             <button
@@ -751,6 +823,28 @@ onBeforeUnmount(() => {
         </div>
 
         <div class="setting-row">
+          <div class="row-label" title="开启或关闭各个数据源；单站失效时可临时关闭备用源">
+            <AppIcon name="layers" :size="15" />
+            <span>数据源</span>
+          </div>
+          <div class="row-control strategy-controls">
+            <div class="preset-group">
+              <button
+                v-for="s in sourceOptions"
+                :key="s.value"
+                type="button"
+                class="preset-chip"
+                :class="{ 'is-active': enabledSources.includes(s.value) }"
+                @click="toggleEnabledSource(s.value)"
+              >
+                {{ enabledSources.includes(s.value) ? '✓ ' : '' }}{{ s.label }}
+              </button>
+            </div>
+            <span class="source-hint">CosXive 含 18+ 年龄门，暂未接入</span>
+          </div>
+        </div>
+
+        <div class="setting-row">
           <div class="row-label" title="附加定时下载规则">
             <AppIcon name="bolt" :size="15" />
             <span>多规则</span>
@@ -758,6 +852,16 @@ onBeforeUnmount(() => {
           <div class="row-control rules-col">
             <div v-for="(rule, idx) in extraRules" :key="idx" class="rule-item">
               <el-switch v-model="rule.enabled" size="small" />
+              <div class="seg-group">
+                <button
+                  v-for="s in enabledSourceOptions"
+                  :key="s.value"
+                  type="button"
+                  class="seg-btn is-sm"
+                  :class="{ 'is-active': (rule.source || defaultSource) === s.value }"
+                  @click="rule.source = s.value"
+                >{{ s.label }}</button>
+              </div>
               <div class="seg-group">
                 <button
                   v-for="opt in ruleRangeOptions"
@@ -1392,6 +1496,10 @@ onBeforeUnmount(() => {
 .rule-del:hover {
   background: rgba(254, 44, 85, 0.2);
   color: var(--dy-red);
+}
+.source-hint {
+  font-size: 11.5px;
+  color: var(--dy-text-3);
 }
 
 .log-area {

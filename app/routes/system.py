@@ -2,13 +2,16 @@
 import threading
 from pathlib import Path
 
-from typing import List
+from typing import List, Optional
 
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from app.config import (
+    ALLOWED_SOURCES,
+    DEFAULT_SOURCE,
+    SOURCE_IDS,
     config_lock,
     get_current_config,
     load_config,
@@ -23,13 +26,14 @@ from app.downloader import (
     update_schedule,
 )
 from app.logging_utils import append_log, get_logs
-from app.media_api import probe_source
 from app.poster import invalidate_scan_cache
+from app.sources import probe_media_source
 
 router = APIRouter()
 
 
 class ExtraRuleIn(BaseModel):
+    source: str = ""
     range: str
     max_downloads: int = 5
     enabled: bool = True
@@ -45,6 +49,8 @@ class SaveConfigRequest(BaseModel):
     ranking_range: str = "daily"
     archive_mode: str = "flat"
     min_duration_seconds: int = 0
+    default_source: Optional[str] = None
+    enabled_sources: Optional[List[str]] = None
     extra_rules: List[ExtraRuleIn] = []
     open_api_key: str = ""
 
@@ -55,6 +61,7 @@ class QuickSaveRequest(BaseModel):
 
 class CheckProxyRequest(BaseModel):
     proxy: str = ""
+    source: str = ""
 
 
 @router.get("/health")
@@ -90,6 +97,26 @@ def save(body: SaveConfigRequest):
                 cfg.get("download_root") != body.download_root.strip()
                 or cfg.get("poster_root", "") != body.poster_root.strip()
             )
+            if body.enabled_sources is not None:
+                valid_enabled = [
+                    str(s or "").strip().lower()
+                    for s in body.enabled_sources
+                    if str(s or "").strip().lower() in ALLOWED_SOURCES
+                ]
+                if not valid_enabled:
+                    raise ValueError("至少需要启用一个数据源")
+                next_enabled = valid_enabled
+            else:
+                next_enabled = list(cfg.get("enabled_sources") or SOURCE_IDS)
+
+            next_default_source = (
+                str(body.default_source).strip().lower()
+                if body.default_source is not None
+                else str(cfg.get("default_source", DEFAULT_SOURCE) or DEFAULT_SOURCE).strip().lower()
+            )
+            if next_default_source not in next_enabled:
+                next_default_source = next_enabled[0]
+
             cfg.update(
                 {
                     "download_root": body.download_root.strip(),
@@ -101,6 +128,8 @@ def save(body: SaveConfigRequest):
                     "ranking_range": body.ranking_range.strip(),
                     "archive_mode": body.archive_mode.strip(),
                     "min_duration_seconds": body.min_duration_seconds,
+                    "default_source": next_default_source,
+                    "enabled_sources": next_enabled,
                     "extra_rules": [r.model_dump() for r in body.extra_rules],
                     "open_api_key": body.open_api_key.strip(),
                 }
@@ -158,10 +187,14 @@ def api_check_dir(path: str = ""):
 
 @router.post("/api/check-proxy")
 def api_check_proxy(body: CheckProxyRequest):
-    """探测数据源连通性；代理留空时直接测试直连。"""
+    """探测指定数据源连通性；代理留空时直接测试直连。"""
     proxy = body.proxy.strip()
     mode = "proxy" if proxy else "direct"
-    proxy_result = probe_source(build_proxies(proxy))
+    cfg = get_current_config()
+    target_source = str(body.source or cfg.get("default_source", DEFAULT_SOURCE) or DEFAULT_SOURCE).strip().lower()
+    if target_source not in ALLOWED_SOURCES:
+        target_source = DEFAULT_SOURCE
+    proxy_result = probe_media_source(build_proxies(proxy), source=target_source)
     label = "代理" if proxy else "直连"
-    append_log(f"{label}连通性检测：{'正常' if proxy_result['ok'] else '失败'}")
-    return JSONResponse({"ok": True, "mode": mode, "proxy": proxy_result})
+    append_log(f"{target_source} {label}连通性检测：{'正常' if proxy_result['ok'] else '失败'}")
+    return JSONResponse({"ok": True, "mode": mode, "source": target_source, "proxy": proxy_result})

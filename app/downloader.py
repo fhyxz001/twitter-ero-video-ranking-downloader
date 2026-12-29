@@ -13,14 +13,18 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 
 from app.config import (
+    DEFAULT_SOURCE,
+    IMAGE_EXTS,
     REQUEST_TIMEOUT,
+    SOURCE_IDS,
     VIDEO_EXTS,
     get_current_config,
     resolve_download_root,
 )
 from app.history import get_author_sets, get_status_map, normalize_handle, record_video_status
 from app.logging_utils import append_log
-from app.media_api import fetch_pektino_media
+from app.media_api import USER_AGENT
+from app.sources import fetch_media_items
 
 MAX_DOWNLOAD_WORKERS = 3
 DOWNLOAD_ATTEMPTS = 2
@@ -75,10 +79,13 @@ def build_proxies(proxy: str) -> Optional[Dict[str, str]]:
     return {"http": proxy, "https": proxy}
 
 
+_ALLOWED_DOWNLOAD_EXTS = VIDEO_EXTS | IMAGE_EXTS | {".webm", ".m4v"}
+
+
 def get_file_ext_from_url(url: str, fallback: str) -> str:
     parsed = urlparse(url)
     ext = Path(parsed.path).suffix.lower()
-    if ext:
+    if ext in _ALLOWED_DOWNLOAD_EXTS:
         return ext
     return fallback
 
@@ -94,7 +101,13 @@ def download_binary(
     last_error: Exception = ValueError("未尝试下载")
     for attempt in range(1, max(1, attempts) + 1):
         try:
-            with session.get(url, stream=True, timeout=REQUEST_TIMEOUT, proxies=proxies) as resp:
+            with session.get(
+                url,
+                stream=True,
+                timeout=REQUEST_TIMEOUT,
+                proxies=proxies,
+                headers={"User-Agent": USER_AGENT},
+            ) as resp:
                 resp.raise_for_status()
                 tmp_path = target_path.with_suffix(target_path.suffix + ".part")
                 with tmp_path.open("wb") as f:
@@ -155,6 +168,7 @@ def _write_sidecar_meta(target_dir: Path, video_id: str, meta: Optional[dict]) -
         "comment_count": meta.get("comment_count"),
         "pv": meta.get("pv"),
         "favorite": meta.get("favorite"),
+        "source": str(meta.get("source") or "").strip(),
     }
     if not any(clean[k] for k in ("tweet_url", "tweet_account", "author_url", "url_cd", "posted_at", "duration")):
         return
@@ -364,10 +378,13 @@ def run_download_job() -> None:
         proxies = build_proxies(proxy)
         archive_mode = str(cfg.get("archive_mode", "flat") or "flat")
         min_dur = int(cfg.get("min_duration_seconds", 0) or 0)
+        default_source = str(cfg.get("default_source", DEFAULT_SOURCE) or DEFAULT_SOURCE).strip().lower()
+        enabled_sources = set(cfg.get("enabled_sources") or SOURCE_IDS)
         session = requests.Session()
 
         rules = [
             {
+                "source": default_source,
                 "range": str(cfg.get("ranking_range", "daily")).strip(),
                 "max_downloads": int(cfg["max_daily_downloads"]),
             }
@@ -376,6 +393,7 @@ def run_download_job() -> None:
             if isinstance(extra, dict) and extra.get("enabled", True):
                 rules.append(
                     {
+                        "source": str(extra.get("source") or default_source).strip().lower(),
                         "range": str(extra.get("range", "trending")).strip(),
                         "max_downloads": int(extra.get("max_downloads", 5)),
                     }
@@ -386,13 +404,31 @@ def run_download_job() -> None:
         append_log(f"本次共 {len(rules)} 条规则，计划最多下载 {total_plan} 个视频（归档={archive_mode}）")
 
         for rule in rules:
+            src = rule["source"]
             rng = rule["range"]
             limit = rule["max_downloads"]
-            append_log(f"执行规则：{rng}（上限 {limit}）")
+            if src not in enabled_sources:
+                append_log(f"规则 {src}/{rng} 跳过：数据源 {src} 已关闭")
+                continue
+            append_log(f"执行规则：{src}/{rng}（上限 {limit}）")
             try:
-                items, _has_next = fetch_pektino_media(
-                    proxies, rng, per_page=max(30, limit)
-                )
+                items: List[dict] = []
+                seen_ids = set()
+                max_pages = 3
+                for page_num in range(1, max_pages + 1):
+                    page_items, has_next = fetch_media_items(
+                        proxies,
+                        source=src,
+                        ranking_range=rng,
+                        page=page_num,
+                        per_page=max(30, limit),
+                    )
+                    for it in page_items:
+                        if it["id"] not in seen_ids:
+                            seen_ids.add(it["id"])
+                            items.append(it)
+                    if not has_next or len(items) >= limit:
+                        break
                 s, k, f = download_items(
                     session,
                     items,
@@ -407,7 +443,7 @@ def run_download_job() -> None:
             except Exception as exc:
                 s, k, f = 0, 0, 1
                 _set_progress(failed=1, current="")
-                append_log(f"规则 {rng} 执行失败：{exc}")
+                append_log(f"规则 {src}/{rng} 执行失败：{exc}")
             total_s += s
             total_k += k
             total_f += f

@@ -8,6 +8,7 @@ import {
   historyApi,
   waterfallApi,
   type CategoryItem,
+  type SourceInfo,
   type WaterfallItem,
 } from '@/api'
 import { useSearchStore } from '@/stores/search'
@@ -19,15 +20,33 @@ import AppIcon from '@/components/AppIcon.vue'
 
 type LocalSort = 'default' | 'pv' | 'favorite' | 'newest' | 'duration_desc' | 'duration_asc'
 
+const PREF_SOURCE = 'dy_wf_source'
 const PREF_RANGE = 'dy_wf_range'
 const PREF_UNDOWNLOADED = 'dy_wf_only_undownloaded'
 const PREF_MIN_DUR = 'dy_wf_min_dur'
 const PREF_SORT = 'dy_wf_sort'
 
+const DEFAULT_SOURCES: SourceInfo[] = [
+  {
+    id: 'pektino',
+    label: 'Pektino',
+    enabled: true,
+    ranges: ['daily', 'weekly', 'monthly', 'all', 'treasure', 'trending', 'random'],
+    supports_category: true,
+    supports_sort: ['default', 'pv', 'favorite', 'newest', 'duration_desc', 'duration_asc'],
+    note: '',
+  },
+]
+
 const route = useRoute()
 const router = useRouter()
 const searchStore = useSearchStore()
 
+const sources = ref<SourceInfo[]>(DEFAULT_SOURCES)
+const currentSource = ref<string>(
+  (route.query.source as string) || localStorage.getItem(PREF_SOURCE) || 'pektino'
+)
+const randomSeed = ref<string>('')
 const items = ref<WaterfallItem[]>([])
 const categories = ref<CategoryItem[]>([{ slug: '', label: '全部分类' }])
 const loading = ref(false)
@@ -75,18 +94,49 @@ const sentinelEl = ref<HTMLDivElement | null>(null)
 let observer: IntersectionObserver | null = null
 let requestSeq = 0
 
-const rankRanges = [
+const enabledSources = computed(() => sources.value.filter((s) => s.enabled))
+
+const activeSourceInfo = computed<SourceInfo>(
+  () =>
+    sources.value.find((s) => s.id === currentSource.value) ||
+    enabledSources.value[0] ||
+    DEFAULT_SOURCES[0]
+)
+
+const allRankRanges = [
   { code: 'daily', name: '日榜' },
   { code: 'weekly', name: '周榜' },
   { code: 'monthly', name: '月榜' },
   { code: 'all', name: '总榜' },
 ]
 
-const discoverRanges = [
+const allDiscoverRanges = computed(() => [
   { code: 'treasure', name: '宝藏发掘' },
-  { code: 'trending', name: '飙升' },
+  { code: 'trending', name: currentSource.value === 'twiclip' ? '热门' : '飙升' },
+  { code: 'newest', name: '最新' },
   { code: 'random', name: '随机' },
+])
+
+const rankRanges = computed(() =>
+  allRankRanges.filter((r) => activeSourceInfo.value.ranges.includes(r.code))
+)
+
+const discoverRanges = computed(() =>
+  allDiscoverRanges.value.filter((r) => activeSourceInfo.value.ranges.includes(r.code))
+)
+
+const allSortOptions = [
+  { value: 'default', label: '默认排序' },
+  { value: 'pv', label: '播放最多' },
+  { value: 'favorite', label: '收藏/点赞' },
+  { value: 'newest', label: '最新发布' },
+  { value: 'duration_desc', label: '时长最长' },
+  { value: 'duration_asc', label: '时长最短' },
 ]
+
+const availableSortOptions = computed(() =>
+  allSortOptions.filter((opt) => activeSourceInfo.value.supports_sort.includes(opt.value))
+)
 
 const activeFilterCount = computed(() => {
   let n = 0
@@ -100,13 +150,22 @@ const activeFilterCount = computed(() => {
   return n
 })
 
-const isSsrTab = computed(() =>
-  discoverRanges.some((r) => r.code === currentRange.value)
+const isFixedPageSize = computed(
+  () =>
+    currentSource.value === 'twiclip' ||
+    (currentSource.value === 'pektino' &&
+      ['treasure', 'trending', 'random'].includes(currentRange.value))
 )
 
 const serverSort = computed(() => {
   if (sortMode.value === 'favorite') return 'favorite'
-  if (sortMode.value === 'pv') return 'pv'
+  if (sortMode.value === 'pv' && activeSourceInfo.value.supports_sort.includes('pv')) return 'pv'
+  if (
+    currentSource.value === 'twiclip' &&
+    (sortMode.value === 'newest' || sortMode.value === 'duration_desc')
+  ) {
+    return sortMode.value
+  }
   return ''
 })
 
@@ -267,8 +326,22 @@ function onThumbError(id: string) {
 
 function updateURL() {
   const q: Record<string, string> = {}
+  if (currentSource.value && currentSource.value !== 'pektino') q.source = currentSource.value
   if (currentRange.value && currentRange.value !== 'daily') q.range = currentRange.value
   router.replace({ path: '/waterfall', query: q })
+}
+
+function clampStateToSource() {
+  const info = activeSourceInfo.value
+  if (!info.ranges.includes(currentRange.value)) {
+    currentRange.value = info.ranges.includes('daily') ? 'daily' : info.ranges[0] || 'daily'
+  }
+  if (!info.supports_category) {
+    selectedCategory.value = ''
+  }
+  if (!info.supports_sort.includes(sortMode.value)) {
+    sortMode.value = 'default'
+  }
 }
 
 async function resetAndLoad() {
@@ -284,19 +357,29 @@ async function resetAndLoad() {
   resetMasonry()
   loadedPage.value = 0
   hasNext.value = true
+  clampStateToSource()
+  if (currentRange.value === 'random') {
+    randomSeed.value = String(Date.now())
+  }
 
   try {
     const data = await waterfallApi.list({
       page: 1,
+      source: currentSource.value,
       range: currentRange.value,
       category: selectedCategory.value || undefined,
       sort: serverSort.value,
+      seed: currentRange.value === 'random' ? randomSeed.value : undefined,
     })
     if (seq !== requestSeq) return
-    items.value = data.items || []
-    if (data.categories?.length) {
-      categories.value = data.categories
+    if (data.sources?.length) {
+      sources.value = data.sources
     }
+    if (data.source) {
+      currentSource.value = data.source
+    }
+    items.value = data.items || []
+    categories.value = data.categories || []
     if (data.config?.per_page) {
       perPage.value = data.config.per_page
       settingsPerPage.value = data.config.per_page
@@ -310,7 +393,7 @@ async function resetAndLoad() {
     if (seq !== requestSeq) return
     items.value = []
     hasNext.value = false
-    loadError.value = e?.message || '加载失败'
+    loadError.value = e?.response?.data?.error || e?.message || '加载失败'
   } finally {
     if (seq === requestSeq) {
       loading.value = false
@@ -330,9 +413,11 @@ async function loadMore(isManualRetry = false) {
   try {
     const data = await waterfallApi.list({
       page: nextPage,
+      source: currentSource.value,
       range: currentRange.value,
       category: selectedCategory.value || undefined,
       sort: serverSort.value,
+      seed: currentRange.value === 'random' ? randomSeed.value : undefined,
     })
     if (seq !== requestSeq) return
 
@@ -351,12 +436,21 @@ async function loadMore(isManualRetry = false) {
     hasNext.value = incoming.length > 0 && uniqueNew.length > 0 && Boolean(data.pagination?.has_next)
   } catch (e: any) {
     if (seq !== requestSeq) return
-    loadMoreError.value = e?.message || '加载更多失败'
+    loadMoreError.value = e?.response?.data?.error || e?.message || '加载更多失败'
   } finally {
     if (seq === requestSeq) {
       loadingMore.value = false
     }
   }
+}
+
+function switchSource(srcId: string) {
+  if (srcId === currentSource.value && !loadError.value) return
+  currentSource.value = srcId
+  localStorage.setItem(PREF_SOURCE, srcId)
+  clampStateToSource()
+  window.scrollTo({ top: 0, behavior: 'smooth' })
+  resetAndLoad()
 }
 
 function switchRange(r: string) {
@@ -375,7 +469,12 @@ function onCategoryChange() {
 function onSortChange() {
   localStorage.setItem(PREF_SORT, sortMode.value)
   resetMasonry()
-  if (sortMode.value === 'favorite' || sortMode.value === 'pv') {
+  if (
+    sortMode.value === 'favorite' ||
+    sortMode.value === 'pv' ||
+    (currentSource.value === 'twiclip' &&
+      (sortMode.value === 'newest' || sortMode.value === 'duration_desc'))
+  ) {
     resetAndLoad()
   }
 }
@@ -416,11 +515,14 @@ function scrollToTop() {
 }
 
 async function resolveSource(item: WaterfallItem) {
-  if (!item.url_cd || resolvingIds.value.has(item.id)) return
+  const src = item.source || currentSource.value || 'pektino'
+  const clipId = item.source_clip_id || ''
+  const urlCd = item.url_cd || ''
+  if ((!urlCd && !clipId) || resolvingIds.value.has(item.id)) return
   resolvingIds.value.add(item.id)
   resolvingIds.value = new Set(resolvingIds.value)
   try {
-    const r = await waterfallApi.getSource(item.url_cd)
+    const r = await waterfallApi.getSource(urlCd, src, clipId)
     if (r.ok && (r.tweet_url || r.author_url)) {
       items.value = items.value.map((x) =>
         x.id === item.id
@@ -662,10 +764,29 @@ watch(sentinelEl, () => {
   setupObserver()
 })
 
+async function initSourcesAndLoad() {
+  try {
+    const res = await waterfallApi.sources()
+    if (res.sources?.length) {
+      sources.value = res.sources
+      const enabled = res.sources.filter((s) => s.enabled)
+      const qSource = route.query.source as string
+      const saved = localStorage.getItem(PREF_SOURCE) || ''
+      const pick = [qSource, saved, res.default_source].find((cand) =>
+        enabled.some((s) => s.id === cand)
+      )
+      currentSource.value = pick || enabled[0]?.id || 'pektino'
+    }
+  } catch {
+    // fallback to default source
+  }
+  await resetAndLoad()
+}
+
 onMounted(() => {
   window.addEventListener('scroll', handleScroll, { passive: true })
   window.addEventListener('resize', handleResize, { passive: true })
-  resetAndLoad()
+  initSourcesAndLoad()
 })
 
 onBeforeUnmount(() => {
@@ -681,6 +802,25 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="waterfall-page" :class="{ 'has-dock': selectedIds.size > 0 }">
+    <!-- Source Switcher Bar -->
+    <div v-if="enabledSources.length > 1 || activeSourceInfo.note" class="source-bar">
+      <div v-if="enabledSources.length > 1" class="source-pills" role="tablist" aria-label="数据源">
+        <button
+          v-for="src in enabledSources"
+          :key="src.id"
+          type="button"
+          class="source-pill"
+          :class="{ 'is-active': src.id === currentSource }"
+          @click="switchSource(src.id)"
+        >
+          {{ src.label }}
+        </button>
+      </div>
+      <span v-if="activeSourceInfo.note" class="source-note">
+        {{ activeSourceInfo.note }}
+      </span>
+    </div>
+
     <!-- Primary Channel Tabs Bar -->
     <div class="channel-bar">
       <div class="channel-tabs" role="tablist" aria-label="榜单范围">
@@ -695,7 +835,7 @@ onBeforeUnmount(() => {
           {{ r.name }}
         </button>
 
-        <span class="tab-divider" aria-hidden="true" />
+        <span v-if="discoverRanges.length > 0" class="tab-divider" aria-hidden="true" />
 
         <button
           v-for="r in discoverRanges"
@@ -746,17 +886,18 @@ onBeforeUnmount(() => {
       </div>
 
       <div class="sub-filters">
-        <el-select v-model="selectedCategory" size="small" style="width: 112px;" @change="onCategoryChange">
+        <el-select
+          v-if="activeSourceInfo.supports_category && categories.length > 0"
+          v-model="selectedCategory"
+          size="small"
+          style="width: 112px;"
+          @change="onCategoryChange"
+        >
           <el-option v-for="c in categories" :key="c.slug" :label="c.label" :value="c.slug" />
         </el-select>
 
-        <el-select v-model="sortMode" size="small" style="width: 112px;" @change="onSortChange">
-          <el-option label="默认排序" value="default" />
-          <el-option label="播放最多" value="pv" />
-          <el-option label="收藏最多" value="favorite" />
-          <el-option label="最新发布" value="newest" />
-          <el-option label="时长最长" value="duration_desc" />
-          <el-option label="时长最短" value="duration_asc" />
+        <el-select v-model="sortMode" size="small" style="width: 116px;" @change="onSortChange">
+          <el-option v-for="opt in availableSortOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
         </el-select>
 
         <el-select v-model="minDuration" size="small" style="width: 100px;" @change="onMinDurChange">
@@ -879,9 +1020,13 @@ onBeforeUnmount(() => {
 
               <div class="wf-metrics">
                 <div class="metric-left">
-                  <span v-if="item.favorite_count != null" class="metric" :title="`${item.favorite_count} 次收藏`">
+                  <span
+                    v-if="item.favorite_count != null"
+                    class="metric"
+                    :title="item.likes_estimated ? `估算点赞数：${item.favorite_count}` : `${item.favorite_count} 次收藏/点赞`"
+                  >
                     <AppIcon name="heart-outline" :size="13" :stroke-width="2" />
-                    <span>{{ fmtCount(item.favorite_count) }}</span>
+                    <span>{{ item.likes_estimated ? '≈' : '' }}{{ fmtCount(item.favorite_count) }}</span>
                   </span>
                   <span v-if="item.pv != null" class="metric metric-pv" :title="`${item.pv} 次播放`">
                     {{ fmtCount(item.pv) }}
@@ -943,7 +1088,7 @@ onBeforeUnmount(() => {
                     <span>原帖</span>
                   </a>
                   <button
-                    v-else-if="item.url_cd"
+                    v-else-if="item.url_cd || item.source_clip_id"
                     type="button"
                     class="wf-ext is-btn"
                     :disabled="resolvingIds.has(item.id)"
@@ -1018,7 +1163,7 @@ onBeforeUnmount(() => {
             <el-option :value="50" label="50 条 / 批" />
             <el-option :value="100" label="100 条 / 批" />
           </el-select>
-          <span v-if="isSsrTab" class="ssr-note">SSR 发现 tab 固定按站点每页返回（约 50 条）</span>
+          <span v-if="isFixedPageSize" class="ssr-note">当前数据源/发现 tab 按站点固定每页返回（约 20–50 条）</span>
         </el-form-item>
       </el-form>
       <template #footer>
@@ -1046,6 +1191,7 @@ onBeforeUnmount(() => {
       :author-url="previewItem?.author_url"
       :author-relation="previewItem?.author_relation"
       :url-cd="previewItem?.url_cd"
+      :source-clip-id="previewItem?.source_clip_id"
       :resolving-source="previewItem ? resolvingIds.has(previewItem.id) : false"
       :has-prev="previewIndex > 0"
       :has-next="previewIndex >= 0 && previewIndex < visibleItems.length - 1"
@@ -1083,6 +1229,47 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: 14px;
+}
+
+.source-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  flex-wrap: wrap;
+}
+.source-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--dy-surface);
+}
+.source-pill {
+  height: 28px;
+  padding: 0 12px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--dy-text-2);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.source-pill:hover {
+  color: #fff;
+}
+.source-pill.is-active {
+  background: var(--dy-red);
+  color: #fff;
+  font-weight: 600;
+}
+.source-note {
+  font-size: 12px;
+  color: var(--dy-text-3);
 }
 
 .channel-bar {

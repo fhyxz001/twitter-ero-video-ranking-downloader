@@ -1,0 +1,16 @@
+{
+  "ok": true,
+  "items": [
+    {
+      "mediaKey": "2137532560112828859",
+      "tweetId": "2137532560112828859",
+      "bestVideoUrl": "https://video.twimg.com/amplify_video/2137532517360218112/vid/avc1/1080x1920/sample_recent.mp4?tag=29",
+      "thumbnailUrl": "https://pbs.twimg.com/amplify_video_thumb/2137532517360218112/img/sample_recent.jpg",
+      "ts": 1798497601483,
+      "userId": null,
+      "userName": "sample_idol_c",
+      "userDisplayName": "Sample Idol C"
+    }
+  ],
+  "nextCursor": 1
+}

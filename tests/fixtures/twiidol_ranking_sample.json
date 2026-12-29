@@ -1,0 +1,46 @@
+{
+  "ok": true,
+  "items": [
+    {
+      "mediaKey": "2000527435679576427",
+      "tweetId": "2000527435679576427",
+      "bestVideoUrl": "https://video.twimg.com/amplify_video/2000527314313224192/vid/avc1/1920x1080/sample_clip.mp4?tag=21",
+      "thumbnailUrl": "https://pbs.twimg.com/amplify_video_thumb/2000527314313224192/img/sample_thumb.jpg",
+      "firstSeenAt": null,
+      "createdAt": null,
+      "updatedAt": "2026-12-29T01:14:49.849Z",
+      "count": 175,
+      "userId": "sample_idol_a",
+      "userName": "sample_idol_a",
+      "userDisplayName": "Sample Idol A"
+    },
+    {
+      "mediaKey": "2134657198915756187",
+      "tweetId": "2134657198915756187",
+      "bestVideoUrl": "https://video.twimg.com/amplify_video/2134656548391776256/vid/avc1/614x1374/sample_clip2.mp4?tag=29",
+      "thumbnailUrl": "https://pbs.twimg.com/amplify_video_thumb/2134656548391776256/img/sample_thumb2.jpg",
+      "firstSeenAt": null,
+      "createdAt": "2026-12-21T05:50:03.905Z",
+      "updatedAt": "2026-12-27T13:06:39.283Z",
+      "count": 4,
+      "userId": "sample_idol_b",
+      "userName": "sample_idol_b",
+      "userDisplayName": "Sample Idol B"
+    },
+    {
+      "mediaKey": "2134657198915756187",
+      "tweetId": "2134657198915756187",
+      "bestVideoUrl": "https://video.twimg.com/amplify_video/2134656548391776256/vid/avc1/614x1374/sample_clip2.mp4?tag=29",
+      "thumbnailUrl": "https://pbs.twimg.com/amplify_video_thumb/2134656548391776256/img/sample_thumb2.jpg",
+      "count": 1,
+      "userName": "sample_idol_b"
+    },
+    {
+      "tweetId": "9999999999999999999",
+      "bestVideoUrl": "https://evil.example.com/ad.mp4",
+      "thumbnailUrl": "https://pbs.twimg.com/evil.jpg",
+      "userName": "ad_bot"
+    }
+  ],
+  "nextCursor": 5
+}

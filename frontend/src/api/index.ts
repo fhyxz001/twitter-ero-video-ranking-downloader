@@ -22,7 +22,20 @@ export const ROOT_FOLDER_TOKEN = '__root__'
 
 // ===== Config / Status =====
 
+export type SourceId = 'pektino' | 'twiidol' | 'twiclip'
+
+export interface SourceInfo {
+  id: SourceId
+  label: string
+  enabled: boolean
+  ranges: string[]
+  supports_category: boolean
+  supports_sort: string[]
+  note: string
+}
+
 export interface ExtraRule {
+  source?: string
   range: string
   max_downloads: number
   enabled: boolean
@@ -41,6 +54,8 @@ export interface AppConfig {
   waterfall_per_page: number
   archive_mode: ArchiveMode
   min_duration_seconds: number
+  default_source: string
+  enabled_sources: string[]
   extra_rules: ExtraRule[]
   open_api_key: string
 }
@@ -55,6 +70,8 @@ export interface SaveConfigPayload {
   ranking_range: string
   archive_mode: ArchiveMode
   min_duration_seconds: number
+  default_source?: string
+  enabled_sources?: string[]
   extra_rules: ExtraRule[]
   open_api_key: string
 }
@@ -94,6 +111,7 @@ export interface ProbeResult {
 export interface CheckProxyResponse {
   ok: boolean
   mode?: 'proxy' | 'direct'
+  source?: string
   proxy: ProbeResult
 }
 
@@ -106,8 +124,8 @@ export const api = {
     http.post<{ ok: boolean; config?: AppConfig; error?: string }>('/save-quick', payload).then((r) => r.data),
   checkDir: (path: string) =>
     http.get<{ ok: boolean; error?: string }>('/api/check-dir', { params: { path } }).then((r) => r.data),
-  checkProxy: (proxy: string) =>
-    http.post<CheckProxyResponse>('/api/check-proxy', { proxy }).then((r) => r.data),
+  checkProxy: (proxy: string, source?: string) =>
+    http.post<CheckProxyResponse>('/api/check-proxy', { proxy, source: source || '' }).then((r) => r.data),
   saveWaterfallSettings: (per_page: number) =>
     http
       .post<{ ok: boolean; config?: { per_page: number }; error?: string }>('/api/waterfall/settings', {
@@ -217,6 +235,9 @@ export interface WaterfallItem {
   tweet_account?: string | null
   author_url?: string | null
   url_cd?: string | null
+  source?: string
+  source_clip_id?: string | null
+  likes_estimated?: boolean
   downloaded?: boolean
   deleted_before?: boolean
   ignored?: boolean
@@ -231,8 +252,16 @@ export interface SourceLinksResponse {
   error?: string
 }
 
+export interface SourcesListResponse {
+  ok: boolean
+  default_source: string
+  sources: SourceInfo[]
+}
+
 export interface WaterfallResponse {
   ok: boolean
+  source?: string
+  sources?: SourceInfo[]
   items: WaterfallItem[]
   categories?: CategoryItem[]
   config: { per_page: number }
@@ -240,7 +269,15 @@ export interface WaterfallResponse {
 }
 
 export const waterfallApi = {
-  list: (params: { page?: number; range?: string; category?: string; sort?: string }) =>
+  sources: () => http.get<SourcesListResponse>('/api/sources').then((r) => r.data),
+  list: (params: {
+    page?: number
+    range?: string
+    category?: string
+    sort?: string
+    source?: string
+    seed?: string
+  }) =>
     http
       .get<WaterfallResponse>('/api/waterfall', {
         params: {
@@ -248,11 +285,17 @@ export const waterfallApi = {
           range: params.range || undefined,
           category: params.category || undefined,
           sort: params.sort || undefined,
+          source: params.source || undefined,
+          seed: params.seed || undefined,
         },
       })
       .then((r) => r.data),
-  getSource: (url_cd: string) =>
-    http.get<SourceLinksResponse>('/api/waterfall/source', { params: { url_cd } }).then((r) => r.data),
+  getSource: (url_cd: string, source = 'pektino', clip_id = '') =>
+    http
+      .get<SourceLinksResponse>('/api/waterfall/source', {
+        params: { url_cd, source, clip_id },
+      })
+      .then((r) => r.data),
   download: (items: WaterfallItem[], force = false) =>
     http
       .post<{ ok: boolean; success: number; skipped: number; failed: number; error?: string }>(

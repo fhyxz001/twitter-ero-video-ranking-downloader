@@ -522,4 +522,7 @@ def normalize_waterfall_item(item: dict) -> Optional[dict]:
         "tweet_account": tweet_account or None,
         "author_url": author_url or None,
         "url_cd": str(item.get("url_cd", "")).strip() or None,
+        "source": str(item.get("source") or "pektino").strip().lower() or "pektino",
+        "source_clip_id": str(item.get("source_clip_id") or "").strip() or None,
+        "likes_estimated": bool(item.get("likes_estimated", False)),
     }

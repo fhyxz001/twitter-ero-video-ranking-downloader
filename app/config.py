@@ -17,6 +17,9 @@ from app.logging_utils import append_log
 from app.paths import APP_DIR, CONFIG_PATH, STATIC_PATH, VUE_DIST  # noqa: F401  (VUE_DIST 供 server 使用)
 
 # ── 数据源与全局常量 ──
+SOURCE_IDS = ("pektino", "twiidol", "twiclip")
+ALLOWED_SOURCES = set(SOURCE_IDS)
+DEFAULT_SOURCE = "pektino"
 MEDIA_API_URL = "https://pektino.com/api/media"
 # 榜单档位（配置/UI 值）→ 接口 range 参数。站点的日榜取值是 timely，
 # range 缺省会被接口当作无效档位返回空列表，因此必须始终携带。
@@ -40,7 +43,7 @@ SSR_TAB_DEFAULT_PARAMS = {
     "trending": {},
     "random": {},
 }
-WATERFALL_RANGE_OPTIONS = RANKING_RANGE_OPTIONS + list(SSR_TAB_PATHS.keys())
+WATERFALL_RANGE_OPTIONS = RANKING_RANGE_OPTIONS + list(SSR_TAB_PATHS.keys()) + ["newest"]
 WATERFALL_SORT_OPTIONS = {"pv", "favorite"}
 # 来自站点实际导航栏 /zh-CN/category/* 的分类 slug
 WATERFALL_CATEGORIES = [
@@ -76,7 +79,10 @@ DEFAULT_CONFIG: Dict[str, object] = {
     "archive_mode": "flat",
     # 自动下载过滤最短时长（秒，0 表示不限制）
     "min_duration_seconds": 0,
-    # 附加定时下载规则列表：[{ "range": "trending", "max_downloads": 5, "enabled": true }]
+    # 多数据源设置：默认源与启用源列表（关闭后不影响其他数据源）
+    "default_source": DEFAULT_SOURCE,
+    "enabled_sources": list(SOURCE_IDS),
+    # 附加定时下载规则列表：[{ "source": "pektino", "range": "trending", "max_downloads": 5, "enabled": true }]
     "extra_rules": [],
     # 对外开放下载接口的 key，留空表示该接口未启用（默认关闭更安全）
     "open_api_key": "",
@@ -142,9 +148,25 @@ def validate_config(raw: Dict[str, object]) -> Dict[str, object]:
         min_dur = 0
     cfg["min_duration_seconds"] = min_dur
 
+    raw_enabled = cfg.get("enabled_sources", list(SOURCE_IDS))
+    enabled_sources = []
+    if isinstance(raw_enabled, list):
+        for sid in raw_enabled:
+            clean_sid = str(sid or "").strip().lower()
+            if clean_sid in ALLOWED_SOURCES and clean_sid not in enabled_sources:
+                enabled_sources.append(clean_sid)
+    if not enabled_sources:
+        enabled_sources = [DEFAULT_SOURCE]
+    cfg["enabled_sources"] = enabled_sources
+
+    default_source = str(cfg.get("default_source", DEFAULT_SOURCE) or DEFAULT_SOURCE).strip().lower()
+    if default_source not in enabled_sources:
+        default_source = enabled_sources[0]
+    cfg["default_source"] = default_source
+
     raw_rules = cfg.get("extra_rules", [])
     clean_rules = []
-    allowed_rule_ranges = set(RANKING_RANGE_OPTIONS) | {"treasure", "trending"}
+    allowed_rule_ranges = set(RANKING_RANGE_OPTIONS) | {"treasure", "trending", "newest"}
     if isinstance(raw_rules, list):
         for r in raw_rules[:5]:
             if not isinstance(r, dict):
@@ -152,11 +174,15 @@ def validate_config(raw: Dict[str, object]) -> Dict[str, object]:
             rng = str(r.get("range", "")).strip()
             if rng not in allowed_rule_ranges:
                 continue
+            rule_source = str(r.get("source", default_source) or default_source).strip().lower()
+            if rule_source not in ALLOWED_SOURCES:
+                rule_source = default_source
             try:
                 cnt = max(1, min(100, int(r.get("max_downloads", 5) or 5)))
             except (ValueError, TypeError):
                 cnt = 5
             clean_rules.append({
+                "source": rule_source,
                 "range": rng,
                 "max_downloads": cnt,
                 "enabled": parse_bool(r.get("enabled", True)),
