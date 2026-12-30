@@ -25,11 +25,6 @@ const FALLBACK_SOURCES = [
   { label: 'Pektino', value: 'pektino' },
   { label: 'TwiIdol', value: 'twiidol' },
   { label: 'TwiClip', value: 'twiclip' },
-  { label: 'RedGIFs', value: 'redgifs' },
-  { label: 'XXXTik', value: 'xxxtik' },
-  { label: 'Eporner', value: 'eporner' },
-  { label: 'XVideos', value: 'xvideos' },
-  { label: 'XNXX', value: 'xnxx' },
 ]
 
 const defaultSource = ref('pektino')

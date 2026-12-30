@@ -26,11 +26,6 @@ export type SourceId =
   | 'pektino'
   | 'twiidol'
   | 'twiclip'
-  | 'redgifs'
-  | 'xxxtik'
-  | 'eporner'
-  | 'xvideos'
-  | 'xnxx'
 
 export interface SourceInfo {
   id: SourceId

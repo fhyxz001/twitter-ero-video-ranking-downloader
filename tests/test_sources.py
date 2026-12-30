@@ -162,7 +162,7 @@ class SourcesParserTests(unittest.TestCase):
         self.assertEqual(validated["default_source"], "pektino")
         self.assertEqual(
             validated["enabled_sources"],
-            ["pektino", "twiidol", "twiclip", "redgifs", "xxxtik", "eporner", "xvideos", "xnxx"],
+            ["pektino", "twiidol", "twiclip"],
         )
         self.assertEqual(validated["extra_rules"][0]["source"], "pektino")
 

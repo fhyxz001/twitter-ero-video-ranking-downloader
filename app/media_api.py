@@ -500,14 +500,9 @@ def normalize_waterfall_item(item: dict) -> Optional[dict]:
     if not video_id or parsed.scheme not in {"http", "https"} or not parsed.netloc:
         return None
     source = str(item.get("source") or "pektino").strip().lower() or "pektino"
-    if source in {"redgifs", "xxxtik", "eporner", "xvideos", "xnxx"}:
-        tweet_url = _safe_http_url(item.get("tweet_url"))
-        tweet_account = str(item.get("tweet_account") or item.get("author") or "").strip().lstrip("@")
-        author_url = _safe_http_url(item.get("author_url"))
-    else:
-        tweet_url, tweet_account, author_url = extract_source_links(
-            item.get("tweet_url"), item.get("tweet_account") or item.get("author")
-        )
+    tweet_url, tweet_account, author_url = extract_source_links(
+        item.get("tweet_url"), item.get("tweet_account") or item.get("author")
+    )
     raw_preview = str(item.get("preview_url") or "").strip()
     if raw_preview.startswith("/api/waterfall/play/") and ".." not in raw_preview and "//" not in raw_preview:
         preview_url = raw_preview

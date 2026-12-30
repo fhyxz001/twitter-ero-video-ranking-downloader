@@ -26,11 +26,9 @@ from app.history import get_author_sets, get_status_map, normalize_handle
 from app.logging_utils import append_log
 from app.media_api import normalize_waterfall_item
 from app.sources import (
-    LAZY_RESOLVE_SOURCES,
     SOURCE_SPECS,
     fetch_media_items,
     get_sources_info,
-    resolve_direct_media_url,
     resolve_source_links,
 )
 
@@ -201,24 +199,6 @@ def save_waterfall_settings(body: WaterfallSettingsRequest):
     except Exception as exc:
         append_log(f"远程视频配置保存失败：{exc}")
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
-
-
-@router.get("/api/waterfall/play/{source}/{clip_id}.mp4")
-def api_waterfall_play(source: str, clip_id: str):
-    """为延迟解析源（eporner / xvideos / xnxx）现解析直链 MP4 并 302 跳转。"""
-    src = str(source or "").strip().lower()
-    if src not in LAZY_RESOLVE_SOURCES:
-        return JSONResponse({"ok": False, "error": f"不支持延迟播放的数据源：{src}"}, status_code=400)
-    cfg = get_current_config()
-    proxies = build_proxies(str(cfg.get("proxy", "")).strip())
-    try:
-        mp4_url = resolve_direct_media_url(proxies, src, clip_id)
-    except ValueError as exc:
-        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
-    except Exception as exc:
-        append_log(f"播放直链解析失败（{src}/{clip_id}）：{exc}")
-        return JSONResponse({"ok": False, "error": str(exc)}, status_code=502)
-    return RedirectResponse(url=mp4_url, status_code=302, headers={"Cache-Control": "no-store"})
 
 
 @router.get("/api/waterfall/source")

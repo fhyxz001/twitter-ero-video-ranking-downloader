@@ -158,7 +158,7 @@ const activeFilterCount = computed(() => {
 
 const isFixedPageSize = computed(
   () =>
-    ['twiclip', 'eporner', 'xvideos', 'xnxx'].includes(currentSource.value) ||
+    currentSource.value === 'twiclip' ||
     (currentSource.value === 'pektino' &&
       ['treasure', 'trending', 'random'].includes(currentRange.value))
 )

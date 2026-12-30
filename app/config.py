@@ -17,7 +17,7 @@ from app.logging_utils import append_log
 from app.paths import APP_DIR, CONFIG_PATH, STATIC_PATH, VUE_DIST  # noqa: F401  (VUE_DIST 供 server 使用)
 
 # ── 数据源与全局常量 ──
-SOURCE_IDS = ("pektino", "twiidol", "twiclip", "redgifs", "xxxtik", "eporner", "xvideos", "xnxx")
+SOURCE_IDS = ("pektino", "twiidol", "twiclip")
 ALLOWED_SOURCES = set(SOURCE_IDS)
 DEFAULT_SOURCE = "pektino"
 MEDIA_API_URL = "https://pektino.com/api/media"
