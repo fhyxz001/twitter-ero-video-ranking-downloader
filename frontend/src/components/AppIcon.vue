@@ -1,5 +1,11 @@
 <script setup lang="ts">
 export type IconName =
+  | 'tasks'
+  | 'library'
+  | 'discover'
+  | 'following'
+  | 'share'
+  | 'more'
   | 'sliders'
   | 'folder'
   | 'flame'
@@ -59,6 +65,7 @@ withDefaults(
     name: IconName
     size?: number | string
     strokeWidth?: number
+    filled?: boolean
   }>(),
   {
     size: 18,
@@ -80,16 +87,44 @@ withDefaults(
     stroke-linejoin="round"
     aria-hidden="true"
   >
-    <template v-if="name === 'sliders'">
-      <line x1="4" y1="21" x2="4" y2="14" />
-      <line x1="4" y1="10" x2="4" y2="3" />
-      <line x1="12" y1="21" x2="12" y2="12" />
-      <line x1="12" y1="8" x2="12" y2="3" />
-      <line x1="20" y1="21" x2="20" y2="16" />
-      <line x1="20" y1="12" x2="20" y2="3" />
-      <circle cx="4" cy="12" r="2" />
-      <circle cx="12" cy="10" r="2" />
-      <circle cx="20" cy="14" r="2" />
+    <template v-if="name === 'tasks'">
+      <rect x="3" y="3" width="18" height="18" rx="5" :fill="filled ? 'currentColor' : 'none'" />
+      <path d="M12 6.8v7.1m-3-2.8 3 3 3-3M8.5 17.2h7" :stroke="filled ? 'var(--dy-bg)' : 'currentColor'" />
+    </template>
+
+    <template v-else-if="name === 'library'">
+      <path d="M7 3h10" />
+      <rect x="2.5" y="6.5" width="19" height="14.5" rx="4" :fill="filled ? 'currentColor' : 'none'" />
+      <path d="M10 11.2q0-1 1-.5l4 2.5q.85.55 0 1.1l-4 2.5q-1 .5-1-.5Z" stroke="none" :fill="filled ? 'var(--dy-bg)' : 'currentColor'" />
+    </template>
+
+    <template v-else-if="name === 'discover'">
+      <circle cx="12" cy="12" r="9.5" :fill="filled ? 'currentColor' : 'none'" />
+      <path d="m7.1 16.9 2.5-7.3 7.3-2.5-2.5 7.3Z" :fill="filled ? 'var(--dy-bg)' : 'currentColor'" stroke="none" />
+      <circle cx="12" cy="12" r="1.3" :fill="filled ? 'currentColor' : 'var(--dy-bg)'" stroke="none" />
+    </template>
+
+    <template v-else-if="name === 'following'">
+      <circle cx="9" cy="7.5" r="4" />
+      <path d="M2 19.5c0-3.5 3.1-5.5 7-5.5s7 2 7 5.5q0 1-1 1H3q-1 0-1-1ZM16 4a3.7 3.7 0 0 1 0 7.2m2 3c2.6.8 4 2.6 4 5.3" />
+    </template>
+
+    <template v-else-if="name === 'more'">
+      <g stroke="none" fill="currentColor">
+        <circle cx="5" cy="12" r="2" />
+        <circle cx="12" cy="12" r="2" />
+        <circle cx="19" cy="12" r="2" />
+      </g>
+    </template>
+
+    <template v-else-if="name === 'share'">
+      <path d="M13.4 4.2c0-1.1 1.1-1.5 1.9-.8l7.1 6.9c.7.7.6 1.4-.1 2.1l-7 6.3c-.8.7-1.9.3-1.9-.8v-3.4c-5.3 0-8.4 1.5-11.2 5.7-.4.6-1.1.4-1.1-.3C1.4 11.7 6 7.3 13.4 7Z" fill="currentColor" stroke="none" />
+    </template>
+
+    <template v-else-if="name === 'sliders'">
+      <path d="M3 7h4m5 0h9M3 17h10m5 0h3" />
+      <circle cx="9.5" cy="7" r="2.5" />
+      <circle cx="15.5" cy="17" r="2.5" />
     </template>
 
     <template v-else-if="name === 'folder'">
@@ -101,18 +136,15 @@ withDefaults(
     </template>
 
     <template v-else-if="name === 'play'">
-      <polygon points="6 4 20 12 6 20 6 4" />
+      <path d="M5.5 5.2q0-2.4 2.1-1.2l12 6.8q2 1.2 0 2.4L7.6 20q-2.1 1.2-2.1-1.2Z" />
     </template>
 
     <template v-else-if="name === 'play-fill'">
-      <path d="M7.5 4.86C7.5 4.06 8.39 3.58 9.06 4.02l10.22 6.64c.61.4.61 1.3 0 1.7L9.06 19c-.67.44-1.56-.04-1.56-.84V4.86z" fill="currentColor" stroke="none" />
+      <path d="M4.5 5.2c0-2 1.6-2.9 3.3-1.9l12.1 6.8c1.7.9 1.7 2.9 0 3.8L7.8 20.7c-1.7 1-3.3.1-3.3-1.9Z" fill="currentColor" stroke="none" />
     </template>
 
     <template v-else-if="name === 'refresh'">
-      <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
-      <path d="M3 3v5h5" />
-      <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
-      <path d="M16 16h5v5" />
+      <path d="M20 9a8.5 8.5 0 1 0 .1 5.9M20.5 4v5.5H15" />
     </template>
 
     <template v-else-if="name === 'save'">
@@ -166,9 +198,7 @@ withDefaults(
     </template>
 
     <template v-else-if="name === 'download'">
-      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-      <polyline points="7 10 12 15 17 10" />
-      <line x1="12" y1="15" x2="12" y2="3" />
+      <path d="M12 2.8v11.7M7.5 10.4l4.5 4.5 4.5-4.5M3 14.5v2.7q0 3.3 3.3 3.3h11.4q3.3 0 3.3-3.3v-2.7" :stroke-width="filled ? 2.7 : strokeWidth" />
     </template>
 
     <template v-else-if="name === 'eye'">
@@ -177,16 +207,16 @@ withDefaults(
     </template>
 
     <template v-else-if="name === 'heart'">
-      <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z" fill="currentColor" stroke="none" />
+      <path d="M12 5.3C8.6.8 1.4 2.7 1.4 8.9c0 4.7 5 9.1 9.4 12a2.1 2.1 0 0 0 2.4 0c4.4-2.9 9.4-7.3 9.4-12C22.6 2.7 15.4.8 12 5.3Z" fill="currentColor" stroke="none" />
     </template>
 
     <template v-else-if="name === 'heart-outline'">
-      <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z" />
+      <path d="M12 6C8.5 1.4 2.3 3.6 2.3 9c0 4.4 4.5 8.5 8.8 11.4.6.4 1.2.4 1.8 0 4.3-2.9 8.8-7 8.8-11.4C21.7 3.6 15.5 1.4 12 6Z" />
     </template>
 
     <template v-else-if="name === 'search'">
-      <circle cx="11" cy="11" r="7" />
-      <line x1="20" y1="20" x2="16.2" y2="16.2" />
+      <circle cx="10.6" cy="10.6" r="8.1" />
+      <path d="m16.7 16.7 5 5" />
     </template>
 
     <template v-else-if="name === 'wifi'">
@@ -225,20 +255,18 @@ withDefaults(
     </template>
 
     <template v-else-if="name === 'message'">
-      <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+      <path
+        d="M12 2.5C5.9 2.5 1.6 6.5 1.6 11.4c0 3.1 1.7 5.6 4.4 7.2l-.8 2.6q-.3 1.1.9.8l5-1.8h1c6 0 10.3-3.8 10.3-8.8S18.1 2.5 12 2.5ZM6.2 11.5a1.3 1.3 0 1 0 2.6 0 1.3 1.3 0 1 0-2.6 0m4.5 0a1.3 1.3 0 1 0 2.6 0 1.3 1.3 0 1 0-2.6 0m4.5 0a1.3 1.3 0 1 0 2.6 0 1.3 1.3 0 1 0-2.6 0"
+        fill="currentColor" fill-rule="evenodd" stroke="none"
+      />
     </template>
 
     <template v-else-if="name === 'history'">
-      <path d="M3 3v5h5" />
-      <path d="M3.05 13A9 9 0 1 0 6 5.3L3 8" />
-      <polyline points="12 7 12 12 15 14" />
+      <path d="M3.3 9a9 9 0 1 1-.1 5.6M3 4.4V9h4.6M12 7.1v5.2l3.4 2.1" />
     </template>
 
     <template v-else-if="name === 'maximize'">
-      <polyline points="15 3 21 3 21 9" />
-      <polyline points="9 21 3 21 3 15" />
-      <line x1="21" y1="3" x2="14" y2="10" />
-      <line x1="3" y1="21" x2="10" y2="14" />
+      <path d="M3 9V5q0-2 2-2h4m6 0h4q2 0 2 2v4m0 6v4q0 2-2 2h-4m-6 0H5q-2 0-2-2v-4" />
     </template>
 
     <template v-else-if="name === 'repeat'">

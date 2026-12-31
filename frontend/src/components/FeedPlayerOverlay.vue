@@ -37,6 +37,7 @@ const props = defineProps<{
   showCaptureCover?: boolean
   capturingCover?: boolean
   showIgnore?: boolean
+  showAuthorActions?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -49,6 +50,7 @@ const emit = defineEmits<{
 }>()
 
 const currentIndex = ref(0)
+const options = ref<HTMLDialogElement | null>(null)
 const playerRef = ref<InstanceType<typeof ModernVideoPlayer> | null>(null)
 const videoError = ref('')
 const isMuted = ref(localStorage.getItem(PREF_MUTE) === '1')
@@ -129,6 +131,8 @@ function captureCurrent() {
 }
 
 function onWheel(e: WheelEvent) {
+  if (options.value?.open || (e.target as Element)?.closest('.feed-rail')) return
+  e.preventDefault()
   if (!props.modelValue || wheelLock || Math.abs(e.deltaY) < 24) return
   wheelLock = true
   go(e.deltaY > 0 ? 1 : -1)
@@ -138,7 +142,7 @@ function onWheel(e: WheelEvent) {
 }
 
 function onTouchStart(e: TouchEvent) {
-  if (!props.modelValue || e.touches.length !== 1) return
+  if (!props.modelValue || options.value?.open || e.touches.length !== 1) return
   const target = e.target as HTMLElement | null
   // 不劫持右侧按钮栏、顶部按钮、链接或播放器控件触摸
   if (
@@ -194,7 +198,7 @@ function onTouchEnd(e: TouchEvent) {
 }
 
 function onKeydown(e: KeyboardEvent) {
-  if (!props.modelValue) return
+  if (!props.modelValue || options.value?.open) return
   if (e.key === 'Escape') {
     close()
   } else if (e.key === 'ArrowDown' || e.key === 'ArrowRight' || e.key === 'j') {
@@ -205,7 +209,7 @@ function onKeydown(e: KeyboardEvent) {
     go(-1)
   } else if (e.key.toLowerCase() === 'm') {
     toggleMute()
-  } else if (e.key === ' ') {
+  } else if (e.key === ' ' && !(e.target as Element)?.closest('button, a')) {
     if (playerRef.value) {
       e.preventDefault()
       playerRef.value.togglePlay()
@@ -246,6 +250,7 @@ watch(
 
 watch(currentItem, (item) => {
   if (!props.modelValue) return
+  if (!props.items.length) return close()
   videoError.value = item?.videoUrl ? '' : '未获取到视频播放地址'
   if (currentIndex.value >= props.items.length && props.items.length > 0) {
     currentIndex.value = props.items.length - 1
@@ -263,13 +268,15 @@ onBeforeUnmount(() => {
     <div
       v-if="modelValue && currentItem"
       class="feed-overlay"
-      @wheel.prevent="onWheel"
+      role="dialog"
+      aria-label="沉浸播放"
+      @wheel="onWheel"
       @touchstart.passive="onTouchStart"
       @touchmove="onTouchMove"
       @touchend.passive="onTouchEnd"
       @touchcancel.passive="onTouchEnd"
     >
-      <button type="button" class="feed-close" title="关闭 (Esc)" @click="close">
+      <button type="button" class="feed-close" aria-label="关闭沉浸播放" title="关闭 (Esc)" @click="close">
         <AppIcon name="x" :size="22" />
       </button>
 
@@ -317,7 +324,7 @@ onBeforeUnmount(() => {
           aria-hidden="true"
         />
 
-        <!-- Bottom-left authentic Douyin info caption -->
+        <!-- Keep the caption clear of the player controls. -->
         <div class="feed-caption">
           <div class="feed-author-line">
             <a
@@ -331,7 +338,10 @@ onBeforeUnmount(() => {
             <span v-if="fmtRelativeTime(currentItem.postedAt)" class="feed-time">
               · {{ fmtRelativeTime(currentItem.postedAt) }}
             </span>
-            <span v-if="fmtDuration(currentItem.duration)" class="feed-dur text-monospace">
+            <span v-if="currentItem.pv != null" class="feed-time">
+              · {{ fmtCount(currentItem.pv) }} 播放
+            </span>
+            <span v-if="fmtDuration(currentItem.duration)" class="feed-dur">
               {{ fmtDuration(currentItem.duration) }}
             </span>
           </div>
@@ -339,94 +349,74 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <!-- Right-side Douyin vertical action rail -->
-      <div class="feed-rail">
+      <div class="feed-rail" aria-label="视频信息与操作">
         <button
-          v-if="currentItem.tweetAccount"
+          v-if="showAuthorActions && currentItem.tweetAccount"
           type="button"
-          class="rail-act"
-          :class="{ 'is-red': currentItem.authorRelation === 'follow' }"
-          :title="currentItem.authorRelation === 'follow' ? '已关注' : '关注作者'"
+          class="rail-avatar"
+          :aria-label="currentItem.authorRelation === 'follow' ? '取消关注作者' : '关注作者'"
+          :aria-pressed="currentItem.authorRelation === 'follow'"
           @click="emit('set-author', currentItem, currentItem.authorRelation === 'follow' ? 'none' : 'follow')"
         >
-          <span class="rail-circle">
-            <AppIcon :name="currentItem.authorRelation === 'follow' ? 'user-check' : 'user-plus'" :size="20" />
-          </span>
-          <span>{{ currentItem.authorRelation === 'follow' ? '已关注' : '关注' }}</span>
+          {{ Array.from(currentItem.tweetAccount)[0]?.toUpperCase() }}
+          <span><AppIcon :name="currentItem.authorRelation === 'follow' ? 'check' : 'plus'" :size="16" :stroke-width="3" /></span>
         </button>
-
-        <div v-if="currentItem.favoriteCount != null" class="rail-act is-static">
-          <span class="rail-circle"><AppIcon name="heart-outline" :size="22" /></span>
-          <span>{{ fmtCount(currentItem.favoriteCount) }}</span>
+        <div v-if="currentItem.favoriteCount != null" class="rail-act" :aria-label="`点赞 ${currentItem.favoriteCount}`">
+          <AppIcon name="heart" :size="36" />
+          {{ fmtCount(currentItem.favoriteCount) }}
         </div>
-
-        <div v-if="currentItem.pv != null" class="rail-act is-static">
-          <span class="rail-circle"><AppIcon name="eye" :size="20" /></span>
-          <span>{{ fmtCount(currentItem.pv) }}</span>
+        <div v-if="currentItem.commentCount != null" class="rail-act" :aria-label="`评论 ${currentItem.commentCount}`">
+          <AppIcon name="message" :size="35" />
+          {{ fmtCount(currentItem.commentCount) }}
         </div>
-
-        <div v-if="currentItem.commentCount != null && currentItem.commentCount > 0" class="rail-act is-static">
-          <span class="rail-circle"><AppIcon name="message" :size="20" /></span>
-          <span>{{ fmtCount(currentItem.commentCount) }}</span>
-        </div>
-
         <button
           v-if="showDownload"
           type="button"
           class="rail-act"
-          :class="{ 'is-red': !currentItem.downloaded, 'is-ok': currentItem.downloaded }"
+          :class="{ 'is-downloaded': currentItem.downloaded }"
           :disabled="currentItem.downloaded || downloadingId === currentItem.id"
           @click="emit('download', currentItem)"
         >
-          <span class="rail-circle">
-            <AppIcon v-if="downloadingId === currentItem.id" name="loader" :size="20" class="spin" />
-            <AppIcon v-else-if="currentItem.downloaded" name="check" :size="20" />
-            <AppIcon v-else name="download" :size="20" />
-          </span>
-          <span>{{ currentItem.downloaded ? '已下载' : '下载' }}</span>
+          <AppIcon v-if="downloadingId === currentItem.id" name="loader" :size="32" class="spin" />
+          <AppIcon v-else-if="currentItem.downloaded" name="check-circle" :size="32" />
+          <AppIcon v-else name="download" :size="32" filled />
+          {{ currentItem.downloaded ? '已下载' : '下载' }}
         </button>
-
         <button v-if="showCaptureCover" type="button" class="rail-act" :disabled="capturingCover" @click="captureCurrent">
-          <span class="rail-circle"><AppIcon name="camera" :size="20" /></span>
-          <span>截封面</span>
+          <AppIcon name="camera" :size="32" />截封面
         </button>
-
         <a v-if="safeTweetUrl" :href="safeTweetUrl" target="_blank" rel="noopener noreferrer" class="rail-act">
-          <span class="rail-circle"><AppIcon name="external" :size="19" /></span>
-          <span>原帖</span>
+          <AppIcon name="share" :size="34" />原帖
         </a>
-
-        <button v-if="showIgnore" type="button" class="rail-act" title="不感兴趣" @click="emit('ignore', currentItem)">
-          <span class="rail-circle"><AppIcon name="x" :size="18" /></span>
-          <span>忽略</span>
-        </button>
-
-        <button
-          v-if="currentItem.tweetAccount"
-          type="button"
-          class="rail-act"
-          title="屏蔽作者"
-          @click="emit('set-author', currentItem, currentItem.authorRelation === 'block' ? 'none' : 'block')"
-        >
-          <span class="rail-circle"><AppIcon name="ban" :size="18" /></span>
-          <span>{{ currentItem.authorRelation === 'block' ? '已屏蔽' : '屏蔽' }}</span>
-        </button>
-
-        <button type="button" class="rail-act" @click="cycleSpeed">
-          <span class="rail-circle text-monospace speed-txt">{{ playbackRate }}x</span>
-          <span>倍速</span>
-        </button>
-
-        <button type="button" class="rail-act" :class="{ 'is-on': !isMuted }" @click="toggleMute">
-          <span class="rail-circle"><AppIcon :name="isMuted ? 'volume-mute' : 'volume'" :size="19" /></span>
-          <span>{{ isMuted ? '静音' : '声音' }}</span>
-        </button>
-
-        <button type="button" class="rail-act" :class="{ 'is-on': isLoop }" @click="toggleLoop">
-          <span class="rail-circle"><AppIcon name="repeat" :size="18" /></span>
-          <span>循环</span>
+        <button type="button" class="rail-act" aria-haspopup="dialog" @click="options?.showModal()">
+          <AppIcon name="more" :size="32" />更多
         </button>
       </div>
+
+      <dialog ref="options" class="feed-options" aria-label="更多操作" @click.self="options?.close()">
+        <div class="option-list">
+          <button type="button" @click="cycleSpeed">
+            <strong>{{ playbackRate }}x</strong>倍速
+          </button>
+          <button type="button" :aria-pressed="isMuted" @click="toggleMute">
+            <AppIcon :name="isMuted ? 'volume-mute' : 'volume'" :size="24" />{{ isMuted ? '取消静音' : '静音' }}
+          </button>
+          <button type="button" :aria-pressed="isLoop" @click="toggleLoop">
+            <AppIcon name="repeat" :size="24" />{{ isLoop ? '取消循环' : '循环' }}
+          </button>
+          <button v-if="showIgnore" type="button" @click="options?.close(); emit('ignore', currentItem)">
+            <AppIcon name="x" :size="24" />不感兴趣
+          </button>
+          <button
+            v-if="showAuthorActions && currentItem.tweetAccount"
+            type="button"
+            @click="options?.close(); emit('set-author', currentItem, currentItem.authorRelation === 'block' ? 'none' : 'block')"
+          >
+            <AppIcon name="ban" :size="24" />{{ currentItem.authorRelation === 'block' ? '取消屏蔽' : '屏蔽作者' }}
+          </button>
+        </div>
+        <button type="button" class="options-close" @click="options?.close()">关闭</button>
+      </dialog>
 
       <!-- Prev / Next floating buttons -->
       <div class="feed-nav">
@@ -448,7 +438,7 @@ onBeforeUnmount(() => {
   z-index: 2500;
   height: 100vh;
   height: 100dvh;
-  background: #0d0e14;
+  background: #090a0e;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -481,15 +471,18 @@ onBeforeUnmount(() => {
   left: 72px;
   z-index: 10;
   font-size: 13px;
-  color: rgba(255, 255, 255, 0.72);
+  color: rgba(255, 255, 255, 0.85);
+  text-shadow: 0 1px 3px black;
 }
 
 .feed-stage {
   position: relative;
-  width: min(82vw, 1120px);
-  height: 92vh;
-  height: 92dvh;
-  border-radius: 14px;
+  /* Contain Artplayer’s z-indexes below the close button and action rail. */
+  isolation: isolate;
+  width: min(calc(100vw - 152px), 1440px);
+  height: calc(100vh - 32px);
+  height: calc(100dvh - 32px);
+  border-radius: var(--dy-radius-lg);
   overflow: hidden;
   background: #000;
   display: flex;
@@ -504,7 +497,7 @@ onBeforeUnmount(() => {
 .feed-error {
   position: absolute;
   inset: 0;
-  z-index: 20;
+  z-index: 70;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -524,10 +517,18 @@ onBeforeUnmount(() => {
   pointer-events: none;
 }
 
+.feed-stage::after {
+  content: '';
+  z-index: 11;
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(to top, rgba(0, 0, 0, .56), transparent 30%);
+}
 .feed-caption {
   position: absolute;
   left: 18px;
-  right: 84px;
+  right: 88px;
   bottom: 72px;
   z-index: 15;
   pointer-events: none;
@@ -537,10 +538,15 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 6px;
-  margin-bottom: 6px;
+  margin-bottom: 8px;
+  flex-wrap: wrap;
 }
 .feed-author-link {
-  font-size: 16px;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 18px;
   font-weight: 600;
   color: #fff;
   text-decoration: none;
@@ -561,7 +567,8 @@ onBeforeUnmount(() => {
   color: rgba(255, 255, 255, 0.9);
 }
 .feed-title {
-  font-size: 14px;
+  overflow-wrap: anywhere;
+  font-size: 16px;
   line-height: 1.45;
   color: rgba(255, 255, 255, 0.92);
   display: -webkit-box;
@@ -570,71 +577,110 @@ onBeforeUnmount(() => {
   overflow: hidden;
 }
 
-/* Right vertical action rail */
 .feed-rail {
   position: fixed;
-  right: 76px;
-  top: 50%;
-  transform: translateY(-50%);
+  right: max(88px, calc(50vw - 708px));
+  bottom: 104px;
   z-index: 10;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 10px;
-  max-height: 92vh;
+  gap: clamp(12px, 2.4vh, 24px);
+  max-height: calc(100dvh - 158px);
   overflow-y: auto;
+  overscroll-behavior: contain;
   scrollbar-width: none;
+  padding: 4px;
 }
-.feed-rail::-webkit-scrollbar {
-  display: none;
-}
-
-.rail-act {
-  border: none;
-  background: transparent;
-  color: rgba(255, 255, 255, 0.88);
+.feed-rail button,
+.feed-options button {
+  padding: 0;
+  background: none;
+  border: 0;
+  color: white;
   font-family: inherit;
-  font-size: 11px;
+  cursor: pointer;
+}
+.rail-act {
+  width: 54px;
+  color: white;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 3px;
-  cursor: pointer;
-  text-decoration: none;
-}
-.rail-act.is-static {
-  cursor: default;
-}
-.rail-act:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
-}
-.rail-circle {
-  width: 40px;
-  height: 40px;
-  border-radius: 50%;
-  background: rgba(255, 255, 255, 0.12);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-.rail-act:not(.is-static):hover .rail-circle {
-  background: rgba(255, 255, 255, 0.22);
-}
-.rail-act.is-red .rail-circle {
-  background: var(--dy-red);
-  color: #fff;
-}
-.rail-act.is-ok .rail-circle {
-  background: rgba(0, 196, 140, 0.8);
-  color: #fff;
-}
-.rail-act.is-on .rail-circle {
-  background: rgba(255, 255, 255, 0.24);
-}
-.speed-txt {
-  font-size: 12px;
+  gap: 4px;
+  font-size: 13px;
   font-weight: 600;
+  line-height: 16px;
+  text-decoration: none;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, .6);
+}
+.rail-act :deep(svg) {
+  filter: drop-shadow(0 2px 3px rgba(0, 0, 0, .25));
+  transition: transform .15s;
+}
+:is(a, button:enabled).rail-act:hover :deep(svg) { transform: scale(1.12); }
+.rail-act:disabled { cursor: default; }
+.rail-act.is-downloaded :deep(svg) { color: var(--dy-cyan); }
+.feed-rail .rail-avatar {
+  position: relative;
+  width: 46px;
+  height: 46px;
+  margin-bottom: 10px;
+  flex: none;
+  background: var(--dy-surface-hover);
+  border: 2px solid white;
+  border-radius: 50%;
+  font-weight: 600;
+  font-size: 21px;
+}
+.rail-avatar span {
+  position: absolute;
+  bottom: -11px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 21px;
+  height: 21px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--dy-red);
+}
+.rail-avatar[aria-pressed="true"] span { color: var(--dy-red); background: white; }
+.feed-options {
+  width: min(360px, 100%);
+  max-width: 100%;
+  max-height: 85dvh;
+  color: white;
+  background: var(--dy-surface);
+  padding: 0;
+  border: none;
+  border-radius: 16px;
+  overscroll-behavior: contain;
+}
+.feed-options::backdrop { background: rgba(0, 0, 0, .48); }
+.option-list {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  padding: 18px;
+}
+.option-list button {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 8px;
+  min-height: 76px;
+  border-radius: 10px;
+  background: var(--dy-fill);
+  font-size: 13px;
+}
+.option-list button:hover { background: var(--dy-fill-hover); }
+.option-list strong { font-size: 18px; line-height: 24px; }
+.feed-options .options-close {
+  width: 100%;
+  font-size: 16px;
+  line-height: 48px;
+  border-top: 1px solid var(--dy-line);
 }
 
 .feed-nav {
@@ -680,17 +726,27 @@ onBeforeUnmount(() => {
     bottom: calc(82px + env(safe-area-inset-bottom, 0px));
   }
   .feed-rail {
-    right: 10px;
-    bottom: calc(88px + env(safe-area-inset-bottom, 0px));
-    top: auto;
-    transform: none;
+    right: 2px;
+    bottom: calc(80px + env(safe-area-inset-bottom, 0px));
     max-height: calc(100dvh - 168px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
-    gap: 6px;
+    gap: clamp(12px, 2.5dvh, 24px);
   }
-  .rail-circle {
-    width: 34px;
-    height: 34px;
+  .feed-options {
+    margin: auto 0 0;
+    width: 100%;
+    border-radius: 16px 16px 0 0;
+    padding-bottom: env(safe-area-inset-bottom, 0px);
   }
+  .feed-close {
+    background: transparent;
+    filter: drop-shadow(0 1px 3px rgba(0, 0, 0, .5));
+    left: 4px;
+    top: calc(8px + env(safe-area-inset-top, 0px));
+  }
+  .feed-counter { left: 50px; top: calc(20px + env(safe-area-inset-top, 0px)); }
+  .feed-title { font-size: 15px; }
+  .feed-time { font-size: 12px; }
+  .feed-dur { display: none; }
   .feed-nav {
     display: none;
   }

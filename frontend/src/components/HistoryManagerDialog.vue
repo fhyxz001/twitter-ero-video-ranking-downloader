@@ -10,7 +10,7 @@ import {
 import { safeHttpUrl } from '@/utils/format'
 import AppIcon from '@/components/AppIcon.vue'
 
-const props = defineProps<{ modelValue: boolean }>()
+const props = defineProps<{ modelValue: boolean; initialTab: 'follows' | 'history' }>()
 const emit = defineEmits<{
   (e: 'update:modelValue', v: boolean): void
   (e: 'changed'): void
@@ -88,7 +88,10 @@ function statusLabel(s: string) {
 watch(
   () => props.modelValue,
   (open) => {
-    if (open) loadAll()
+    if (open) {
+      activeTab.value = props.initialTab
+      loadAll()
+    }
   }
 )
 
@@ -214,7 +217,7 @@ watch(historyStatus, () => {
   padding: 6px 0 10px;
   color: var(--dy-text-2);
   font-family: inherit;
-  font-size: 14px;
+  font-size: 16px;
   font-weight: 500;
   cursor: pointer;
 }
@@ -225,10 +228,12 @@ watch(historyStatus, () => {
 .mtab.is-active::after {
   content: '';
   position: absolute;
-  left: 0;
-  right: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 26px;
+  border-radius: 2px;
   bottom: -1px;
-  height: 2.5px;
+  height: 3px;
   background: var(--dy-red);
 }
 
@@ -246,11 +251,12 @@ watch(historyStatus, () => {
 
 .hist-filters {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
   margin-bottom: 12px;
 }
 .hchip {
-  height: 26px;
+  height: 30px;
   padding: 0 10px;
   border-radius: 6px;
   border: 1px solid var(--dy-line);
@@ -261,8 +267,8 @@ watch(historyStatus, () => {
   cursor: pointer;
 }
 .hchip.is-active {
-  background: rgba(255, 255, 255, 0.12);
-  color: #fff;
+  background: white;
+  color: var(--dy-bg);
 }
 
 .mgr-empty {
@@ -283,9 +289,10 @@ watch(historyStatus, () => {
   gap: 10px;
   padding: 8px 10px;
   border-radius: 8px;
-  background: #161823;
+  background: var(--dy-bg);
 }
 .mgr-handle {
+  overflow-wrap: anywhere;
   color: #fff;
   font-weight: 500;
   text-decoration: none;
@@ -340,6 +347,7 @@ watch(historyStatus, () => {
 }
 
 @media (max-width: 560px) {
+  .hchip { padding-inline: 7px; }
   .mgr-item {
     flex-wrap: wrap;
     gap: 8px;

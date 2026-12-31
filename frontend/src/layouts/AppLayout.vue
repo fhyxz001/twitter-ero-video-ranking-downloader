@@ -3,588 +3,387 @@ import { computed, onMounted, onUnmounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useStatusStore } from '@/stores/status'
 import { useSearchStore } from '@/stores/search'
-import AppIcon, { type IconName } from '@/components/AppIcon.vue'
+import { useLibraryStore } from '@/stores/library'
+import AppIcon from '@/components/AppIcon.vue'
+import HistoryManagerDialog from '@/components/HistoryManagerDialog.vue'
+import markUrl from '@/mark.svg'
 
-interface NavItem {
-  path: string
-  label: string
-  shortLabel: string
-  icon: IconName
-}
-
-const navItems: NavItem[] = [
-  { path: '/', label: '任务', shortLabel: '任务', icon: 'sliders' },
-  { path: '/poster', label: '本地视频', shortLabel: '本地', icon: 'film' },
-  { path: '/waterfall', label: '远程视频', shortLabel: '远程', icon: 'flame' },
-]
+const navItems = [
+  { path: '/', label: '下载任务', icon: 'tasks' },
+  { path: '/poster', label: '本地视频', icon: 'library' },
+  { path: '/waterfall', label: '远程视频', icon: 'discover' },
+] as const
+const shortcuts = [
+  { panel: 'follows', label: '关注', icon: 'following' },
+  { panel: 'history', label: '历史', icon: 'history' },
+] as const
 
 const route = useRoute()
 const router = useRouter()
 const statusStore = useStatusStore()
 const searchStore = useSearchStore()
-
+const library = useLibraryStore()
+const isTaskPage = computed(() => route.path === '/')
 const isRunning = computed(() => statusStore.runtimeState.is_running)
-const progress = computed(() => statusStore.runtimeState.progress)
 const progressText = computed(() => {
   if (!isRunning.value) return '空闲'
-  const p = progress.value
-  if (p && p.total > 0) return `运行中 ${p.done}/${p.total}`
-  return '运行中'
+  const p = statusStore.runtimeState.progress
+  return p && p.total > 0 ? `运行中 ${p.done}/${p.total}` : '运行中'
 })
 const lastRunTime = computed(() => statusStore.runtimeState.last_run_time || '尚未执行')
 const lastResult = computed(() => statusStore.runtimeState.last_result || '待命中')
-const isTaskPage = computed(() => route.path === '/')
-
-const searchPlaceholder = computed(() => {
-  if (route.path === '/waterfall') return '搜索已加载的远程视频标题或 ID'
-  return '跨目录搜索本地视频文件名'
-})
+const searchPlaceholder = computed(() =>
+  route.path === '/waterfall' ? '搜索已加载的视频标题或 ID' : '搜索本地视频文件名'
+)
 
 function navigate(path: string) {
-  if (path !== route.path) {
-    router.push(path)
-  }
+  if (path !== route.path) router.push(path)
 }
 
 function handleSearchSubmit() {
-  if (route.path === '/' && searchStore.keyword.trim()) {
-    router.push('/poster')
-  }
+  if (isTaskPage.value && searchStore.keyword.trim()) navigate('/poster')
 }
 
-watch(
-  () => route.path,
-  (next, prev) => {
-    if (prev && next !== prev && !(prev === '/' && next === '/poster')) {
-      searchStore.clear()
-    }
-  }
-)
+watch(() => route.path, (next, prev) => {
+  library.panel = null
+  if (!(prev === '/' && next === '/poster')) searchStore.clear()
+})
 
 onMounted(() => {
   statusStore.refresh()
   statusStore.startPolling()
 })
-
-onUnmounted(() => {
-  statusStore.stopPolling()
-})
+onUnmounted(() => statusStore.stopPolling())
 </script>
 
 <template>
   <div class="dy-shell" :class="{ 'is-task-page': isTaskPage }">
-    <!-- Fixed Left Sidebar (Exact 172px Douyin Web Rail) -->
     <aside class="dy-sidebar" aria-label="主导航">
-      <div class="dy-logo" role="button" tabindex="0" @click="navigate('/')" @keydown.enter="navigate('/')">
-        <svg class="dy-logo-mark" width="26" height="26" viewBox="0 0 28 28" fill="none" aria-hidden="true">
-          <!-- Authentic Douyin chromatic dual-offset glyph (flat, no boxed border) -->
-          <path d="M8.5 5.2L22 14L8.5 22.8V5.2Z" fill="#25F4EE" transform="translate(-1.3 -1)" />
-          <path d="M8.5 5.2L22 14L8.5 22.8V5.2Z" fill="#FE2C55" transform="translate(1.3 1)" />
-          <path d="M8.5 5.2L22 14L8.5 22.8V5.2Z" fill="#FFFFFF" />
-        </svg>
-        <span class="dy-logo-text">视频下载器</span>
-      </div>
-
+      <button class="dy-logo" type="button" aria-label="视频下载器，返回任务" @click="navigate('/')">
+        <img :src="markUrl" width="32" height="32" alt="" />
+        <span>视频下载器</span>
+      </button>
       <nav class="dy-rail-nav">
         <button
           v-for="item in navItems"
           :key="item.path"
           type="button"
           class="dy-rail-item"
-          :class="{ 'is-active': route.path === item.path }"
+          :aria-current="route.path === item.path ? 'page' : undefined"
           :title="item.label"
           @click="navigate(item.path)"
         >
-          <AppIcon :name="item.icon" :size="20" :stroke-width="route.path === item.path ? 2.1 : 1.75" />
-          <span class="dy-rail-label">{{ item.label }}</span>
+          <AppIcon :name="item.icon" :size="24" :filled="route.path === item.path" />
+          <span>{{ item.label }}</span>
         </button>
       </nav>
-
-      <div class="dy-rail-divider" />
-
       <div class="dy-rail-footer">
-        <div class="dy-rail-status" :title="lastResult">
+        <div class="dy-rail-status">
           <span class="status-dot" :class="{ 'is-running': isRunning }" />
-          <span class="dy-rail-status-text">{{ progressText }}</span>
+          {{ progressText }}
         </div>
-        <div class="dy-rail-foot-line" :title="lastRunTime">{{ lastRunTime }}</div>
-        <div class="dy-rail-foot-line" :title="lastResult">{{ lastResult }}</div>
+        <div :title="lastRunTime">{{ lastRunTime }}</div>
+        <div :title="lastResult">{{ lastResult }}</div>
       </div>
     </aside>
 
-    <!-- Right Area: Fixed 60px Top Search Header + Content -->
     <div class="dy-main-col">
       <header class="dy-header">
-        <div class="dy-header-mobile-logo" @click="navigate('/')">
-          <svg width="22" height="22" viewBox="0 0 28 28" fill="none" aria-hidden="true">
-            <path d="M8.5 5.2L22 14L8.5 22.8V5.2Z" fill="#25F4EE" transform="translate(-1.3 -1)" />
-            <path d="M8.5 5.2L22 14L8.5 22.8V5.2Z" fill="#FE2C55" transform="translate(1.3 1)" />
-            <path d="M8.5 5.2L22 14L8.5 22.8V5.2Z" fill="#FFFFFF" />
-          </svg>
-          <span>视频下载器</span>
-        </div>
-
-        <form class="dy-search" @submit.prevent="handleSearchSubmit">
+        <button type="button" class="dy-mobile-logo" aria-label="视频下载器，返回任务" @click="navigate('/')">
+          <img :src="markUrl" width="28" height="28" alt="" />
+          <span v-if="isRunning" class="status-dot is-running" :title="progressText" />
+        </button>
+        <form class="dy-search" role="search" @submit.prevent="handleSearchSubmit">
           <input
             v-model="searchStore.keyword"
             type="text"
             class="dy-search-input"
             :placeholder="searchPlaceholder"
+            enterkeyhint="search"
             aria-label="搜索视频"
+            @keydown.esc="searchStore.clear()"
           />
-          <button
-            v-if="searchStore.keyword"
-            type="button"
-            class="dy-search-clear"
-            title="清空"
-            @click="searchStore.clear()"
-          >
-            <AppIcon name="x" :size="14" />
+          <button v-if="searchStore.keyword" type="button" class="dy-search-clear" aria-label="清空" @click="searchStore.clear()">
+            <AppIcon name="x" :size="14" :stroke-width="2.4" />
           </button>
           <span class="dy-search-sep" aria-hidden="true" />
-          <button type="submit" class="dy-search-btn" title="搜索">
-            <AppIcon name="search" :size="16" />
+          <button type="submit" class="dy-search-btn" aria-label="搜索">
+            <AppIcon name="search" :size="18" :stroke-width="2.5" />
             <span>搜索</span>
           </button>
         </form>
-
-        <div class="dy-header-right">
-          <div class="dy-header-status" :class="{ 'is-running': isRunning }">
-            <span class="status-dot" :class="{ 'is-running': isRunning }" />
-            <span>{{ progressText }}</span>
-          </div>
-          <span class="dy-header-time text-monospace" :title="`上次执行：${lastRunTime}`">
-            {{ lastRunTime }}
-          </span>
+        <div class="dy-header-actions">
+          <button v-for="item in shortcuts" :key="item.panel" type="button" @click="library.panel = item.panel">
+            <AppIcon :name="item.icon" :size="22" />
+            {{ item.label }}
+          </button>
+          <button type="button" class="dy-task-link" :title="`${progressText} · ${lastResult}`" @click="navigate('/')">
+            <AppIcon name="download" :size="18" />
+            {{ isRunning ? '运行中' : '任务' }}
+          </button>
         </div>
       </header>
-
-      <main class="dy-content" :class="{ 'is-task-content': isTaskPage }">
-        <div class="dy-content-inner" :class="{ 'is-task-inner': isTaskPage }">
-          <slot />
-        </div>
+      <main class="dy-content">
+        <div class="dy-content-inner"><slot /></div>
       </main>
     </div>
 
-    <!-- Mobile Bottom Tab Bar (Authentic Douyin App Flat Style) -->
     <nav class="dy-bottom-nav" aria-label="底部导航">
-      <button
-        v-for="item in navItems"
-        :key="item.path"
-        type="button"
-        class="dy-bottom-tab"
-        :class="{ 'is-active': route.path === item.path }"
-        @click="navigate(item.path)"
-      >
-        <AppIcon :name="item.icon" :size="20" :stroke-width="route.path === item.path ? 2.2 : 1.7" />
-        <span>{{ item.shortLabel }}</span>
+      <button type="button" class="dy-bottom-tab" :aria-current="route.path === '/waterfall' ? 'page' : undefined" @click="navigate('/waterfall')">远程</button>
+      <button type="button" class="dy-bottom-tab" @click="library.panel = 'follows'">关注</button>
+      <button type="button" class="dy-bottom-tab" aria-label="下载任务" :aria-current="isTaskPage ? 'page' : undefined" @click="navigate('/')">
+        <span class="dy-create"><AppIcon name="plus" :size="23" :stroke-width="3" /></span>
       </button>
+      <button type="button" class="dy-bottom-tab" @click="library.panel = 'history'">历史</button>
+      <button type="button" class="dy-bottom-tab" :aria-current="route.path === '/poster' ? 'page' : undefined" @click="navigate('/poster')">本地</button>
     </nav>
+    <HistoryManagerDialog
+      :model-value="library.panel !== null"
+      :initial-tab="library.panel ?? 'follows'"
+      @update:model-value="library.panel = null"
+      @changed="library.revision++"
+    />
   </div>
 </template>
 
 <style scoped>
 .dy-shell {
   min-height: 100vh;
-  display: flex;
   background: var(--dy-bg);
 }
-.dy-shell.is-task-page {
-  height: 100vh;
-  height: 100dvh;
-  overflow: hidden;
+button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color .15s, background-color .15s;
 }
-
-/* Fixed Left Sidebar */
 .dy-sidebar {
   position: fixed;
-  top: 0;
-  left: 0;
-  bottom: 0;
+  inset: 0 auto 0 0;
   z-index: 30;
   width: var(--dy-sidebar-w);
-  background: var(--dy-bg);
-  border-right: 1px solid var(--dy-line);
+  padding: 0 12px 20px;
   display: flex;
   flex-direction: column;
-  padding: 0 12px 16px;
+  overflow: auto;
+  background: var(--dy-bg-side);
 }
-
 .dy-logo {
-  height: var(--dy-header-h);
-  padding: 0 8px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  cursor: pointer;
-  user-select: none;
-  flex-shrink: 0;
-}
-.dy-logo-mark {
-  flex-shrink: 0;
-}
-.dy-logo-text {
+  min-height: var(--dy-header-h);
+  gap: 6px;
   font-size: 18px;
   font-weight: 700;
-  color: #fff;
-  letter-spacing: -0.01em;
-  white-space: nowrap;
+  color: white;
 }
-
 .dy-rail-nav {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  margin-top: 8px;
+  display: grid;
+  gap: 4px;
+  margin-top: 16px;
 }
-
 .dy-rail-item {
-  width: 100%;
   height: 44px;
-  padding: 0 12px;
-  border: none;
-  border-radius: 12px;
-  background: transparent;
-  color: rgba(255, 255, 255, 0.5);
-  font-family: inherit;
+  justify-content: flex-start;
+  padding-left: 16px;
+  border-radius: var(--dy-radius-lg);
+  gap: 12px;
+  color: var(--dy-text-2);
   font-size: 16px;
   font-weight: 500;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  cursor: pointer;
-  text-align: left;
-  transition: background 0.15s ease, color 0.15s ease;
 }
-.dy-rail-item:hover {
-  background: rgba(255, 255, 255, 0.05);
-  color: rgba(255, 255, 255, 0.9);
-}
-.dy-rail-item.is-active {
-  background: rgba(255, 255, 255, 0.08);
-  color: #fff;
+.dy-rail-item:hover { background: var(--dy-fill); color: white; }
+.dy-rail-item[aria-current] {
+  background: var(--dy-fill-hover);
+  color: white;
   font-weight: 600;
 }
-
-.dy-rail-label {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.dy-rail-divider {
-  margin: 14px 8px;
-  height: 1px;
-  background: var(--dy-line);
-}
-
 .dy-rail-footer {
   margin-top: auto;
-  padding: 0 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-.dy-rail-status {
-  display: flex;
-  align-items: center;
-  gap: 6px;
+  padding: 16px 4px 0;
+  border-top: 1px solid var(--dy-line);
   font-size: 12px;
-  color: rgba(255, 255, 255, 0.72);
-  font-weight: 500;
-}
-.dy-rail-foot-line {
-  font-size: 11px;
+  line-height: 1.8;
   color: var(--dy-text-3);
-  white-space: nowrap;
+}
+.dy-rail-footer > div {
   overflow: hidden;
+  white-space: nowrap;
   text-overflow: ellipsis;
 }
-
-/* Right Main Column */
-.dy-main-col {
-  flex: 1;
-  min-width: 0;
-  margin-left: var(--dy-sidebar-w);
-  display: flex;
-  flex-direction: column;
-}
-
-/* Fixed 60px Top Header (Douyin Web Global Header) */
+.dy-rail-status { color: var(--dy-text-2); }
+.dy-rail-status .status-dot { margin: 0 4px 2px 0; }
+.dy-main-col { margin-left: var(--dy-sidebar-w); }
 .dy-header {
   position: sticky;
   top: 0;
   z-index: 25;
   height: var(--dy-header-h);
-  padding: 0 28px;
+  padding: 0 30px 0 22px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
   background: var(--dy-bg);
-  border-bottom: 1px solid var(--dy-line);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 20px;
-  flex-shrink: 0;
 }
-
-.dy-header-mobile-logo {
-  display: none;
-  align-items: center;
-  gap: 6px;
-  font-size: 16px;
-  font-weight: 700;
-  color: #fff;
-  cursor: pointer;
-  flex-shrink: 0;
-}
-
-/* Authentic Douyin Search Bar */
+.dy-mobile-logo, .dy-bottom-nav { display: none; }
 .dy-search {
-  flex: 1;
-  max-width: 440px;
-  height: 40px;
+  /* Leave room for the header shortcuts as the rail collapses. */
+  width: clamp(333px, calc(33vw + 59px), 600px);
+  margin-left: clamp(0px, calc(34vw - 273px), 490px);
+  min-width: 0;
+  height: 42px;
   display: flex;
   align-items: center;
-  background: rgba(255, 255, 255, 0.08);
-  border: 1px solid transparent;
-  border-radius: 12px;
-  padding: 0 6px 0 14px;
-  transition: border-color 0.16s ease, background 0.16s ease;
+  padding: 1px;
+  background: rgba(255, 255, 255, .15);
+  border: 1px solid var(--dy-line-strong);
+  border-radius: var(--dy-radius-lg);
+  transition: border-color .15s, background-color .15s;
 }
+.dy-search:hover { border-color: rgba(255, 255, 255, .4); }
 .dy-search:focus-within {
-  background: rgba(255, 255, 255, 0.1);
-  border-color: rgba(255, 255, 255, 0.24);
+  border-color: white;
+  box-shadow: inset 0 0 0 1px white;
+  background: var(--dy-surface-hover);
 }
-
 .dy-search-input {
   flex: 1;
   min-width: 0;
+  padding: 0 12px;
   height: 100%;
   border: none;
   outline: none;
   background: transparent;
-  color: #fff;
+  color: white;
+  line-height: 24px;
   font-family: inherit;
-  font-size: 14px;
-}
-.dy-search-input::placeholder {
-  color: rgba(255, 255, 255, 0.38);
-}
-
-.dy-search-clear {
-  width: 24px;
-  height: 24px;
-  border: none;
-  background: transparent;
-  color: rgba(255, 255, 255, 0.45);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  padding: 0;
-}
-.dy-search-clear:hover {
-  color: #fff;
-}
-
-.dy-search-sep {
-  width: 1px;
-  height: 16px;
-  background: rgba(255, 255, 255, 0.12);
-  margin: 0 8px 0 6px;
-}
-
-.dy-search-btn {
-  height: 28px;
-  padding: 0 8px;
-  border: none;
-  background: transparent;
-  color: rgba(255, 255, 255, 0.9);
-  font-family: inherit;
-  font-size: 14px;
+  font-size: 16px;
   font-weight: 500;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  cursor: pointer;
-  white-space: nowrap;
 }
-.dy-search-btn:hover {
-  color: #fff;
+.dy-search-input::placeholder { color: var(--dy-text-3); }
+.dy-search-clear {
+  flex: 0 0 18px;
+  height: 18px;
+  margin-right: 12px;
+  border-radius: 50%;
+  color: var(--dy-surface);
+  background: var(--dy-text-3);
 }
-
-.dy-header-right {
+.dy-search-clear:hover { background: white; }
+.dy-search-sep { width: 1px; height: 16px; background: var(--dy-line-strong); }
+.dy-search-btn {
+  flex: 0 0 80px;
+  height: 100%;
+  gap: 4px;
+  border-radius: 0 10px 10px 0;
+  font-size: 16px;
+  font-weight: 500;
+}
+.dy-search-btn:hover { background: var(--dy-fill); }
+.dy-search:focus-within .dy-search-btn { background: white; color: var(--dy-bg); }
+.dy-header-actions {
+  margin-left: auto;
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 12px;
   flex-shrink: 0;
 }
-
-.dy-header-status {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 30px;
-  padding: 0 12px;
-  border-radius: 15px;
-  font-size: 12.5px;
-  font-weight: 500;
-  color: rgba(255, 255, 255, 0.68);
-  background: rgba(255, 255, 255, 0.06);
-  white-space: nowrap;
-}
-.dy-header-status.is-running {
-  color: var(--dy-green);
-}
-
-.dy-header-time {
+.dy-header-actions button {
+  flex-direction: column;
+  gap: 2px;
+  min-width: 32px;
+  height: 44px;
   font-size: 12px;
   color: var(--dy-text-3);
-  white-space: nowrap;
 }
-
-/* Main Content */
-.dy-content {
-  flex: 1;
-  min-height: 0;
-  padding: 20px 28px 36px;
+.dy-header-actions button:hover { color: white; }
+.dy-header-actions .dy-task-link {
+  flex-direction: row;
+  height: 38px;
+  min-width: 88px;
+  padding: 0 12px;
+  gap: 5px;
+  border-radius: var(--dy-radius-lg);
+  color: white;
+  font-size: 15px;
+  font-weight: 500;
+  background: var(--dy-red);
 }
-.dy-content.is-task-content {
-  overflow-y: auto;
-  overflow-x: hidden;
-  padding: 20px 28px 20px;
-}
-
-.dy-content-inner {
-  max-width: 1560px;
-  margin: 0 auto;
-  width: 100%;
-}
-.dy-content-inner.is-task-inner {
-  height: 100%;
-}
-
-.dy-bottom-nav {
-  display: none;
-}
-
-/* Tablet Compact Rail */
-@media (max-width: 960px) and (min-width: 641px) {
-  .dy-sidebar {
-    width: var(--dy-sidebar-compact-w);
-    padding: 0 8px 16px;
-    align-items: center;
+.dy-task-link:hover { background: var(--dy-red-hover); }
+.dy-content { padding: 16px 30px 36px 22px; }
+.dy-content-inner { max-width: 1560px; margin: 0 auto; }
+@media (min-width: 901px) {
+  .is-task-page .dy-content {
+    height: calc(100vh - var(--dy-header-h));
+    height: calc(100dvh - var(--dy-header-h));
+    overflow: auto;
+    padding-bottom: 20px;
   }
-  .dy-logo {
-    padding: 0;
-    justify-content: center;
-  }
-  .dy-logo-text,
-  .dy-rail-label,
-  .dy-rail-footer {
-    display: none;
-  }
+  .is-task-page .dy-content-inner { height: 100%; }
+}
+@media (min-width: 641px) and (max-width: 1220px) {
+  .dy-shell { --dy-sidebar-w: var(--dy-sidebar-compact-w); }
+  .dy-sidebar { padding-inline: 8px; }
+  .dy-logo span, .dy-rail-footer { display: none; }
   .dy-rail-item {
-    width: 44px;
-    height: 44px;
+    height: 62px;
     padding: 0;
+    flex-direction: column;
     justify-content: center;
+    gap: 4px;
+    font-size: 12px;
   }
-  .dy-main-col {
-    margin-left: var(--dy-sidebar-compact-w);
-  }
-  .dy-header {
-    padding: 0 18px;
-  }
-  .dy-header-time {
-    display: none;
-  }
-  .dy-content,
-  .dy-content.is-task-content {
-    padding: 16px 18px 28px;
-  }
+  .dy-search { margin-left: max(0px, calc(50vw - 400px)); width: clamp(333px, 35.5vw, 440px); }
 }
-
-@media (max-width: 900px) {
-  .dy-shell.is-task-page {
-    height: auto;
-    overflow: visible;
-  }
-  .dy-content.is-task-content {
-    overflow: visible;
-  }
-  .dy-content-inner.is-task-inner {
-    height: auto;
-  }
-  .dy-header-time {
-    display: none;
-  }
+@media (max-width: 800px) {
+  .dy-header, .dy-content { padding-inline: 16px; }
+  .dy-header-actions { gap: 6px; }
 }
-
-/* Mobile Layout (Douyin App Style) */
 @media (max-width: 640px) {
-  .dy-sidebar {
-    display: none;
-  }
-  .dy-main-col {
-    margin-left: 0;
-  }
+  .dy-sidebar, .dy-header-actions { display: none; }
+  .dy-main-col { margin: 0; }
   .dy-header {
-    height: auto;
-    min-height: 52px;
-    padding: calc(10px + env(safe-area-inset-top, 0px)) 14px 10px;
-    flex-wrap: wrap;
     gap: 10px;
+    height: calc(52px + env(safe-area-inset-top, 0px));
+    padding: env(safe-area-inset-top, 0px) 12px 0;
+    background: var(--dy-mobile-bg);
   }
-  .dy-header-mobile-logo {
-    display: inline-flex;
-  }
-  .dy-header-right {
-    margin-left: auto;
-  }
-  .dy-search {
-    order: 3;
-    flex-basis: 100%;
-    max-width: none;
-    height: 36px;
-    border-radius: 8px;
-  }
-  .dy-content,
-  .dy-content.is-task-content {
-    padding: 14px 12px calc(var(--dy-bottomnav-h) + env(safe-area-inset-bottom, 0px) + 24px);
-  }
+  .dy-mobile-logo { display: inline-flex; position: relative; height: 44px; }
+  .dy-mobile-logo .status-dot { position: absolute; right: 0; bottom: 8px; }
+  .dy-search { flex: 1; margin: 0; height: 36px; border-radius: 8px; background: var(--dy-fill); border-color: transparent; }
+  .dy-search-input { font-size: 16px; padding: 0 8px; }
+  .dy-search-input::placeholder { font-size: 14px; }
+  .dy-search-btn { flex-basis: 42px; border-radius: 0 6px 6px 0; }
+  .dy-search-btn span { display: none; }
+  .dy-shell { background: var(--dy-mobile-bg); }
+  .dy-content { padding: 8px 12px calc(var(--dy-bottomnav-h) + env(safe-area-inset-bottom, 0px) + 20px); }
   .dy-bottom-nav {
     position: fixed;
-    left: 0;
-    right: 0;
-    bottom: 0;
+    inset: auto 0 0;
     z-index: 35;
     height: calc(var(--dy-bottomnav-h) + env(safe-area-inset-bottom, 0px));
-    padding: 0 8px env(safe-area-inset-bottom, 0px);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
     display: flex;
-    align-items: center;
-    justify-content: space-around;
-    background: #161823;
+    background: var(--dy-mobile-bg);
     border-top: 1px solid var(--dy-line);
   }
-  .dy-bottom-tab {
-    flex: 1;
-    height: 100%;
-    border: none;
-    background: transparent;
-    color: rgba(255, 255, 255, 0.5);
-    font-family: inherit;
-    font-size: 11px;
-    font-weight: 500;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 3px;
-    cursor: pointer;
+  .dy-bottom-tab { flex: 1; color: var(--dy-text-3); font-size: 16px; font-weight: 600; }
+  .dy-bottom-tab[aria-current] { color: white; }
+  .dy-create {
+    width: 38px;
+    height: 28px;
+    display: grid;
+    place-items: center;
+    border: 3px solid white;
+    border-radius: 8px;
+    color: white;
+    box-shadow: -3px 0 var(--dy-cyan), 3px 0 var(--dy-red);
   }
-  .dy-bottom-tab.is-active {
-    color: #fff;
-    font-weight: 600;
-  }
+  [aria-current] .dy-create { color: var(--dy-mobile-bg); background: white; }
 }
 </style>

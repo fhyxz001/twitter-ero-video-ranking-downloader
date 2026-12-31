@@ -38,6 +38,7 @@ const props = defineProps<{
   showCaptureCover?: boolean
   capturingCover?: boolean
   showIgnore?: boolean
+  showAuthorActions?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -216,15 +217,15 @@ function close() {
     <div class="preview-toolbar">
       <div class="preview-stats">
         <span v-if="favoriteCount != null" class="pstat">
-          <AppIcon name="heart-outline" :size="14" />
+          <AppIcon name="heart" :size="17" />
           <span>{{ fmtCount(favoriteCount) }}</span>
         </span>
         <span v-if="pv != null" class="pstat">
-          <AppIcon name="eye" :size="14" />
+          <AppIcon name="play-fill" :size="16" />
           <span>{{ fmtCount(pv) }}</span>
         </span>
         <span v-if="commentCount != null && commentCount > 0" class="pstat">
-          <AppIcon name="message" :size="13" />
+          <AppIcon name="message" :size="16" />
           <span>{{ fmtCount(commentCount) }}</span>
         </span>
         <div class="player-prefs">
@@ -251,7 +252,7 @@ function close() {
           下一条
         </el-button>
 
-        <template v-if="tweetAccount">
+        <template v-if="showAuthorActions && tweetAccount">
           <el-button
             size="small"
             :type="authorRelation === 'follow' ? 'primary' : 'default'"
@@ -284,7 +285,7 @@ function close() {
           <span>@{{ tweetAccount || '作者' }}</span>
         </a>
         <a v-if="safeTweetUrl" :href="safeTweetUrl" target="_blank" rel="noopener noreferrer" class="preview-ext-link" title="打开 X 原帖">
-          <AppIcon name="external" :size="13" />
+          <AppIcon name="share" :size="15" />
           <span>原帖</span>
         </a>
         <el-button v-else-if="urlCd || sourceClipId" size="small" :loading="resolvingSource" @click="emit('resolve-source')">
@@ -323,7 +324,8 @@ function close() {
   flex-wrap: wrap;
 }
 .preview-meta {
-  font-size: 12px;
+  overflow-wrap: anywhere;
+  font-size: 13px;
   color: var(--dy-text-2);
 }
 .preview-chip {
@@ -334,6 +336,7 @@ function close() {
   color: rgba(255, 255, 255, 0.85);
 }
 .preview-pos {
+  flex-shrink: 0;
   font-size: 12px;
   color: var(--dy-text-3);
 }
@@ -344,7 +347,7 @@ function close() {
   overflow: hidden;
   background: #000;
   width: 100%;
-  height: min(64vh, 540px);
+  height: min(60vh, 540px);
   min-height: 260px;
 }
 .video-error {
@@ -385,7 +388,7 @@ function close() {
   color: var(--dy-text-2);
 }
 .pstat-hint {
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--dy-text-3);
 }
 
@@ -395,15 +398,15 @@ function close() {
   gap: 4px;
 }
 .pref-btn {
-  height: 24px;
-  min-width: 28px;
+  height: 28px;
+  min-width: 32px;
   padding: 0 7px;
   border: none;
   border-radius: 5px;
-  background: rgba(255, 255, 255, 0.07);
+  background: var(--dy-fill);
   color: var(--dy-text-2);
   font-family: inherit;
-  font-size: 11.5px;
+  font-size: 12px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -432,7 +435,7 @@ function close() {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: 24px;
+  height: 28px;
   padding: 0 9px;
   border-radius: 6px;
   background: rgba(255, 255, 255, 0.08);
@@ -448,8 +451,12 @@ function close() {
 @media (max-width: 640px) {
   .video-stage {
     height: min(56vh, 420px);
+    height: min(56dvh, 420px, 100dvh - 336px);
     min-height: 220px;
   }
+  .preview-stats { gap: 8px; }
+  .preview-actions { gap: 8px; }
+  .preview-actions :deep(.el-button), .preview-ext-link { height: 32px; }
   .pstat-hint {
     display: none;
   }

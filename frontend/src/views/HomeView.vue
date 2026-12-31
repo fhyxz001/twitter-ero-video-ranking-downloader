@@ -5,7 +5,7 @@ import { useConfigStore } from '@/stores/config'
 import { useStatusStore } from '@/stores/status'
 import { api, historyApi, waterfallApi, type ArchiveMode, type CheckProxyResponse, type ExtraRule, type HistoryStats } from '@/api'
 import LogPanel from '@/components/LogPanel.vue'
-import HistoryManagerDialog from '@/components/HistoryManagerDialog.vue'
+import { useLibraryStore } from '@/stores/library'
 import AppIcon from '@/components/AppIcon.vue'
 
 const configStore = useConfigStore()
@@ -38,7 +38,8 @@ const enabledSourceOptions = computed(() =>
 )
 
 const historyStats = ref<HistoryStats>({ downloaded: 0, deleted: 0, ignored: 0, followed_authors: 0, blocked_authors: 0 })
-const historyOpen = ref(false)
+const library = useLibraryStore()
+watch(() => library.revision, refreshStats)
 
 const dirValid = ref<boolean | null>(null)
 const dirError = ref('')
@@ -111,7 +112,8 @@ const donutSegments = computed(() => {
     return [
       {
         key: 'progress',
-        color: '#FE2C55',
+        label: total ? `已处理 ${lastCounts.value.done} / ${total}` : '正在准备',
+        color: 'var(--dy-red)',
         dash: `${len} ${RING_C}`,
         offset: 0,
         indeterminate: total === 0,
@@ -121,9 +123,9 @@ const donutSegments = computed(() => {
   const { success, skipped, failed, total } = lastCounts.value
   if (total === 0) return []
   const parts = [
-    { key: 'success', value: success, color: '#00C48C' },
-    { key: 'skipped', value: skipped, color: 'rgba(255,255,255,0.3)' },
-    { key: 'failed', value: failed, color: '#FE2C55' },
+    { key: 'success', label: '成功', value: success, color: 'var(--ring-success)' },
+    { key: 'skipped', label: '跳过', value: skipped, color: 'var(--ring-skipped)' },
+    { key: 'failed', label: '失败', value: failed, color: 'var(--dy-red)' },
   ].filter((p) => p.value > 0)
 
   let offset = 0
@@ -131,8 +133,9 @@ const donutSegments = computed(() => {
     const len = (p.value / total) * RING_C
     const seg = {
       key: p.key,
+      label: `${p.label} ${p.value}`,
       color: p.color,
-      dash: `${Math.max(2, len - (parts.length > 1 ? 2 : 0))} ${RING_C}`,
+      dash: `${parts.length > 1 ? len - Math.min(2.2, len / 2) : len} ${RING_C}`,
       offset: -offset,
       indeterminate: false,
     }
@@ -489,24 +492,24 @@ onBeforeUnmount(() => {
     <!-- Minimal Action Header -->
     <header class="task-header">
       <div class="head-left">
-        <h1 class="page-heading">任务</h1>
+        <h1 class="page-heading">下载任务</h1>
         <span class="head-state" :class="{ 'is-running': isRunning }">
           <span class="status-dot" :class="{ 'is-running': isRunning }" />
           {{ isRunning ? '运行中' : '空闲' }}
         </span>
       </div>
       <div class="header-actions">
-        <el-button @click="historyOpen = true">
-          <AppIcon name="history" :size="14" />
+        <el-button @click="library.panel = 'history'">
+          <AppIcon name="history" :size="16" />
           历史 · {{ historyStats.downloaded }}
         </el-button>
         <el-button class="save-btn" :loading="saving" @click="saveAll">
           <span v-if="isDirty && !saving" class="dirty-dot" aria-label="有未保存更改" />
-          <AppIcon v-else-if="!saving" name="save" :size="14" />
+          <AppIcon v-else-if="!saving" name="check" :size="16" :stroke-width="2.4" />
           保存
         </el-button>
         <el-button type="primary" :loading="isRunning" @click="runNow">
-          <AppIcon v-if="!isRunning" name="play-fill" :size="13" />
+          <AppIcon v-if="!isRunning" name="play-fill" :size="16" />
           {{ isRunning ? '执行中' : '立即执行' }}
         </el-button>
       </div>
@@ -515,7 +518,7 @@ onBeforeUnmount(() => {
     <!-- Visual Overview Bar: Donut Gauge + Timeline + Health Lights -->
     <section class="visual-strip" aria-label="任务概览">
       <!-- 1. Donut / Live Progress Ring -->
-      <div class="donut-widget">
+      <div class="donut-widget" aria-label="下载统计">
         <svg class="donut-svg" width="76" height="76" viewBox="0 0 80 80">
           <circle
             cx="40"
@@ -534,21 +537,23 @@ onBeforeUnmount(() => {
             fill="none"
             :stroke="seg.color"
             stroke-width="7"
-            stroke-linecap="round"
+            stroke-linecap="butt"
             :stroke-dasharray="seg.dash"
             :stroke-dashoffset="seg.offset"
             transform="rotate(-90 40 40)"
             :class="{ 'ring-spin': seg.indeterminate }"
-          />
+          >
+            <title>{{ seg.label }}</title>
+          </circle>
         </svg>
         <div class="donut-center">
           <template v-if="isRunning">
-            <span class="donut-num text-monospace">
+            <span class="donut-num" :class="{ 'is-long': lastCounts.total >= 100 }">
               {{ lastCounts.total > 0 ? `${lastCounts.done}/${lastCounts.total}` : '…' }}
             </span>
           </template>
           <template v-else>
-            <span class="donut-num text-monospace">
+            <span class="donut-num">
               {{ lastCounts.total > 0 ? lastCounts.success : '—' }}
             </span>
             <span class="donut-cap">{{ lastCounts.total > 0 ? '成功' : '待命' }}</span>
@@ -557,15 +562,15 @@ onBeforeUnmount(() => {
 
         <div class="donut-legend">
           <span class="leg-item" title="成功">
-            <i class="leg-dot is-ok" />
+            <i class="leg-dot is-ok" aria-hidden="true" />成功
             <span class="text-monospace">{{ lastCounts.success }}</span>
           </span>
           <span class="leg-item" title="跳过">
-            <i class="leg-dot is-skip" />
+            <i class="leg-dot is-skip" aria-hidden="true" />跳过
             <span class="text-monospace">{{ lastCounts.skipped }}</span>
           </span>
           <span class="leg-item" title="失败">
-            <i class="leg-dot is-fail" />
+            <i class="leg-dot is-fail" aria-hidden="true" />失败
             <span class="text-monospace">{{ lastCounts.failed }}</span>
           </span>
         </div>
@@ -775,14 +780,14 @@ onBeforeUnmount(() => {
       </div>
 
       <!-- Collapsible Advanced Section -->
-      <div class="adv-toggle" role="button" tabindex="0" @click="showAdvanced = !showAdvanced" @keydown.enter="showAdvanced = !showAdvanced">
-        <div class="adv-left">
+      <button type="button" class="adv-toggle" :aria-expanded="showAdvanced" @click="showAdvanced = !showAdvanced">
+        <span class="adv-left">
           <AppIcon name="settings" :size="14" />
           <span>高级</span>
           <span v-if="advancedActiveCount > 0" class="adv-badge text-monospace">{{ advancedActiveCount }}</span>
-        </div>
+        </span>
         <AppIcon :name="showAdvanced ? 'chevron-up' : 'chevron-down'" :size="15" />
-      </div>
+      </button>
 
       <div v-show="showAdvanced" class="adv-body">
         <div class="setting-row">
@@ -929,7 +934,6 @@ onBeforeUnmount(() => {
       <LogPanel />
     </div>
 
-    <HistoryManagerDialog v-model="historyOpen" @changed="refreshStats" />
 
     <!-- Open API Example Dialog -->
     <el-dialog v-model="apiDocOpen" title="开放下载接口" width="min(600px, 94vw)">
@@ -973,7 +977,7 @@ onBeforeUnmount(() => {
 }
 .page-heading {
   margin: 0;
-  font-size: 20px;
+  font-size: 22px;
   font-weight: 600;
   color: var(--dy-text-1);
   white-space: nowrap;
@@ -1028,6 +1032,8 @@ onBeforeUnmount(() => {
 
 /* Donut Widget */
 .donut-widget {
+  --ring-success: #00b697;
+  --ring-skipped: #847ff4;
   position: relative;
   display: flex;
   align-items: center;
@@ -1044,7 +1050,8 @@ onBeforeUnmount(() => {
 .donut-center {
   position: absolute;
   left: 0;
-  top: 0;
+  top: 50%;
+  transform: translateY(-50%);
   width: 76px;
   height: 76px;
   display: flex;
@@ -1054,14 +1061,16 @@ onBeforeUnmount(() => {
   pointer-events: none;
 }
 .donut-num {
-  font-size: 16px;
+  font-variant-numeric: tabular-nums;
+  font-size: 15px;
   font-weight: 700;
   color: #fff;
   line-height: 1.1;
 }
+.donut-num.is-long { font-size: 12px; letter-spacing: -.5px; }
 .donut-cap {
   margin-top: 2px;
-  font-size: 10px;
+  font-size: 11px;
   color: var(--dy-text-3);
 }
 
@@ -1083,10 +1092,10 @@ onBeforeUnmount(() => {
   border-radius: 50%;
 }
 .leg-dot.is-ok {
-  background: var(--dy-green);
+  background: var(--ring-success);
 }
 .leg-dot.is-skip {
-  background: rgba(255, 255, 255, 0.34);
+  background: var(--ring-skipped);
 }
 .leg-dot.is-fail {
   background: var(--dy-red);
@@ -1119,7 +1128,7 @@ onBeforeUnmount(() => {
   color: var(--dy-text-3);
 }
 .tl-time {
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--dy-text-1);
 }
@@ -1165,6 +1174,7 @@ onBeforeUnmount(() => {
 }
 
 .tl-current {
+  overflow-wrap: anywhere;
   font-size: 12px;
   color: var(--dy-red);
 }
@@ -1198,7 +1208,7 @@ onBeforeUnmount(() => {
   padding: 0 11px;
   border-radius: 8px;
   border: 1px solid var(--dy-line);
-  background: #161823;
+  background: var(--dy-fill-subtle);
   color: var(--dy-text-2);
   font-family: inherit;
   font-size: 12px;
@@ -1261,12 +1271,12 @@ onBeforeUnmount(() => {
 }
 
 .row-label {
-  width: 82px;
+  width: 92px;
   flex-shrink: 0;
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  font-size: 13px;
+  gap: 8px;
+  font-size: 14px;
   color: var(--dy-text-2);
   white-space: nowrap;
 }
@@ -1315,7 +1325,7 @@ onBeforeUnmount(() => {
   gap: 2px;
   padding: 3px;
   border-radius: 8px;
-  background: #161823;
+  background: var(--dy-fill-subtle);
   max-width: 100%;
 }
 .seg-btn {
@@ -1326,7 +1336,7 @@ onBeforeUnmount(() => {
   background: transparent;
   color: var(--dy-text-2);
   font-family: inherit;
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
@@ -1345,7 +1355,7 @@ onBeforeUnmount(() => {
   align-items: center;
   height: 34px;
   border-radius: 8px;
-  background: #161823;
+  background: var(--dy-fill-subtle);
   overflow: hidden;
 }
 .step-btn {
@@ -1399,7 +1409,7 @@ onBeforeUnmount(() => {
   padding: 0 10px;
   border: 1px solid var(--dy-line);
   border-radius: 6px;
-  background: #161823;
+  background: var(--dy-fill-subtle);
   color: var(--dy-text-2);
   font-family: inherit;
   font-size: 12px;
@@ -1421,11 +1431,15 @@ onBeforeUnmount(() => {
 
 /* Collapsible Advanced */
 .adv-toggle {
+  width: 100%;
+  background: none;
+  border: none;
+  font-family: inherit;
   display: flex;
   align-items: center;
   justify-content: space-between;
   padding: 10px 18px;
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--dy-text-2);
   cursor: pointer;
   user-select: none;
@@ -1473,10 +1487,10 @@ onBeforeUnmount(() => {
   height: 28px;
   border: 1px solid var(--dy-line-strong);
   border-radius: 6px;
-  background: #161823;
+  background: var(--dy-fill-subtle);
   color: #fff;
   text-align: center;
-  font-size: 12.5px;
+  font-size: 13px;
   outline: none;
 }
 
@@ -1532,7 +1546,7 @@ onBeforeUnmount(() => {
   border-radius: 8px;
   background: var(--dy-terminal);
   color: rgba(255, 255, 255, 0.88);
-  font-size: 12.5px;
+  font-size: 13px;
   line-height: 1.6;
   overflow-x: auto;
   white-space: pre;
@@ -1569,8 +1583,13 @@ onBeforeUnmount(() => {
 }
 
 @media (max-width: 640px) {
+  .task-page { gap: 12px; }
+  .page-heading { font-size: 18px; }
+  .header-actions { flex: 1 0 100%; }
+  .header-actions :deep(.el-button) { flex: 1; }
   .visual-strip {
-    padding: 14px;
+    gap: 12px;
+    padding: 12px;
     flex-direction: column;
     align-items: stretch;
   }
@@ -1579,16 +1598,29 @@ onBeforeUnmount(() => {
     justify-content: flex-start;
   }
   .donut-legend {
+    flex: 1;
     flex-direction: row;
-    gap: 14px;
+    justify-content: space-between;
+    gap: 4px;
   }
+  .leg-item {
+    flex-direction: column-reverse;
+    gap: 2px;
+    font-size: 12px;
+    color: var(--dy-text-3);
+  }
+  .leg-item span { color: white; font: 600 16px/22px system-ui, sans-serif; }
+  .leg-dot { width: 12px; height: 3px; border-radius: 2px; }
   .timeline-widget {
     width: 100%;
     min-width: 0;
   }
-  .lights-widget {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
+  .lights-widget { gap: 5px; }
+  .light-chip { justify-content: center; gap: 4px; padding: 0 3px; }
+  .light-dot { margin-left: 0; }
+  .tl-row { gap: 8px; }
+  .tl-time { font-size: 12px; }
+  .seg-btn { padding-inline: 9px; }
   .setting-row {
     flex-direction: column;
     align-items: stretch;
@@ -1598,8 +1630,12 @@ onBeforeUnmount(() => {
   .row-label {
     width: auto;
   }
-  .key-controls {
-    flex-wrap: wrap;
-  }
+  .key-controls { flex-wrap: wrap; }
+  .key-controls .el-input { flex-basis: 100%; }
+}
+@media (max-width: 380px) {
+  .lights-widget { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .header-actions { gap: 4px; }
+  .header-actions :deep(.app-icon) { display: none; }
 }
 </style>
