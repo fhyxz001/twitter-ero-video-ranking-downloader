@@ -1,5 +1,6 @@
 """FastAPI 应用装配：中间件、路由注册、生命周期、SPA 兜底。"""
 from contextlib import asynccontextmanager
+import sqlite3
 
 from fastapi import FastAPI
 from fastapi.responses import FileResponse, JSONResponse
@@ -10,7 +11,7 @@ from app.config import VUE_DIST, get_current_config
 from app.downloader import scheduler, update_schedule
 from app.logging_utils import append_log
 from app.paths import STATIC_PATH
-from app.routes import history, open_download, poster, rank_poster, system, waterfall
+from app.routes import history, open_download, poster, rank_poster, system, waterfall, xtok
 
 
 @asynccontextmanager
@@ -20,9 +21,14 @@ async def lifespan(app: FastAPI):
     if not scheduler.running:
         scheduler.start()
     update_schedule(cfg)
+    try:
+        xtok.start_xtok()
+    except (OSError, sqlite3.Error):
+        append_log("Xtok 下载队列无法启动，请检查持久化目录")
     append_log("服务启动完成")
     yield
     # shutdown
+    xtok.stop_xtok()
     if scheduler.running:
         scheduler.shutdown(wait=False)
     append_log("服务已停止")
@@ -61,6 +67,7 @@ app.include_router(poster.router)
 app.include_router(rank_poster.router)
 app.include_router(open_download.router)
 app.include_router(history.router)
+app.include_router(xtok.router)
 
 
 # ── SPA 兜底路由（必须放在所有 API 路由之后） ──
