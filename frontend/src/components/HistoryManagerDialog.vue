@@ -286,10 +286,14 @@ watch(historyStatus, () => {
 .mgr-item {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 8px 10px;
-  border-radius: 8px;
-  background: var(--dy-bg);
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.04);
+  transition: background-color 0.15s ease;
+}
+.mgr-item:hover {
+  background: rgba(255, 255, 255, 0.07);
 }
 .mgr-handle {
   overflow-wrap: anywhere;
@@ -309,18 +313,22 @@ watch(historyStatus, () => {
 .hbadge {
   flex-shrink: 0;
   font-size: 11px;
-  padding: 2px 6px;
-  border-radius: 4px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
   background: rgba(255, 255, 255, 0.08);
   color: var(--dy-text-2);
 }
 .hbadge.is-downloaded {
+  background: rgba(0, 196, 140, 0.14);
   color: var(--dy-green);
 }
 .hbadge.is-deleted {
+  background: rgba(255, 171, 0, 0.14);
   color: var(--dy-amber);
 }
 .hbadge.is-ignored {
+  background: rgba(254, 44, 85, 0.14);
   color: var(--dy-red);
 }
 .hmain {

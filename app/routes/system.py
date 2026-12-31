@@ -1,4 +1,5 @@
 """系统路由：健康检查、状态、配置读写、手动触发、目录校验。"""
+import sqlite3
 import threading
 from pathlib import Path
 
@@ -27,6 +28,7 @@ from app.downloader import (
 )
 from app.logging_utils import append_log, get_logs
 from app.poster import invalidate_scan_cache
+from app.routes import xtok
 from app.sources import probe_media_source
 
 router = APIRouter()
@@ -198,3 +200,21 @@ def api_check_proxy(body: CheckProxyRequest):
     label = "代理" if proxy else "直连"
     append_log(f"{target_source} {label}连通性检测：{'正常' if proxy_result['ok'] else '失败'}")
     return JSONResponse({"ok": True, "mode": mode, "source": target_source, "proxy": proxy_result})
+
+
+@router.get("/api/xtok-tasks")
+def api_xtok_tasks():
+    """后台网页只读查看 Xtok 队列任务（不返回密钥、源链接或本地路径）。"""
+    enabled = bool(xtok.configured_token())
+    if not enabled:
+        return JSONResponse({"ok": True, "enabled": False, "running": False, "tasks": []})
+    worker = xtok.queue
+    if worker is None:
+        return JSONResponse({"ok": True, "enabled": True, "running": False, "tasks": []})
+    try:
+        tasks = worker.list()
+    except (OSError, sqlite3.Error):
+        return JSONResponse(
+            {"ok": True, "enabled": True, "running": False, "error": "无法读取 Xtok 任务队列", "tasks": []}
+        )
+    return JSONResponse({"ok": True, "enabled": True, "running": True, "tasks": tasks})

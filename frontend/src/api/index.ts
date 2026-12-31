@@ -381,3 +381,25 @@ export const authorsApi = {
       )
       .then((r) => r.data),
 }
+
+// ===== Xtok Tasks (Read-only) =====
+
+export interface XtokTask {
+  id: string
+  title: string
+  status: 'pending' | 'running' | 'success' | 'failed'
+  error: string
+  playable: boolean
+}
+
+export interface XtokTasksResponse {
+  ok: boolean
+  enabled: boolean
+  running: boolean
+  error?: string
+  tasks: XtokTask[]
+}
+
+export const xtokTasksApi = {
+  list: () => http.get<XtokTasksResponse>('/api/xtok-tasks').then((r) => r.data),
+}

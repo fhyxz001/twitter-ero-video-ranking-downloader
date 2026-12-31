@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useStatusStore } from '@/stores/status'
 import { useSearchStore } from '@/stores/search'
 import { useLibraryStore } from '@/stores/library'
 import AppIcon from '@/components/AppIcon.vue'
 import HistoryManagerDialog from '@/components/HistoryManagerDialog.vue'
+import XtokTasksDialog from '@/components/XtokTasksDialog.vue'
 import markUrl from '@/mark.svg'
 
 const navItems = [
@@ -23,6 +24,7 @@ const router = useRouter()
 const statusStore = useStatusStore()
 const searchStore = useSearchStore()
 const library = useLibraryStore()
+const showTasks = ref(false)
 const isTaskPage = computed(() => route.path === '/')
 const isRunning = computed(() => statusStore.runtimeState.is_running)
 const progressText = computed(() => {
@@ -117,7 +119,7 @@ onUnmounted(() => statusStore.stopPolling())
             <AppIcon :name="item.icon" :size="22" />
             {{ item.label }}
           </button>
-          <button type="button" class="dy-task-link" :title="`${progressText} · ${lastResult}`" @click="navigate('/')">
+          <button type="button" class="dy-task-link" :title="`${progressText} · ${lastResult}（点击查看 Xtok 队列）`" @click="showTasks = true">
             <AppIcon name="download" :size="18" />
             {{ isRunning ? '运行中' : '任务' }}
           </button>
@@ -143,6 +145,7 @@ onUnmounted(() => statusStore.stopPolling())
       @update:model-value="library.panel = null"
       @changed="library.revision++"
     />
+    <XtokTasksDialog v-model="showTasks" />
   </div>
 </template>
 

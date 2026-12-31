@@ -156,9 +156,10 @@ function close() {
 }
 .compare-frame {
   aspect-ratio: 16 / 10;
-  border-radius: 8px;
+  border-radius: 12px;
   overflow: hidden;
-  background: var(--dy-bg);
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.06);
 }
 .compare-frame img {
   width: 100%;

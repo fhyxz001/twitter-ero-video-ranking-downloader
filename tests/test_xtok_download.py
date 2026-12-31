@@ -75,3 +75,25 @@ class XtokQueueTest(unittest.TestCase):
                     "https://video.twimg.com/a.m3u8", "https://video.twimg.com:8443/a.mp4"):
             with self.subTest(url=url), self.assertRaises(ValueError):
                 media_url(url)
+
+    def test_readonly_xtok_tasks_endpoint(self):
+        import json
+        from app.routes import system, xtok
+
+        self.submit()
+        with patch.object(xtok, "configured_token", return_value=b""), patch.object(xtok, "queue", None):
+            data = json.loads(system.api_xtok_tasks().body)
+            self.assertEqual(data, {"ok": True, "enabled": False, "running": False, "tasks": []})
+
+        with patch.object(xtok, "configured_token", return_value=b"a" * 24), patch.object(xtok, "queue", None):
+            data = json.loads(system.api_xtok_tasks().body)
+            self.assertEqual(data, {"ok": True, "enabled": True, "running": False, "tasks": []})
+
+        with patch.object(xtok, "configured_token", return_value=b"a" * 24), patch.object(xtok, "queue", self.queue):
+            data = json.loads(system.api_xtok_tasks().body)
+            self.assertTrue(data["ok"])
+            self.assertTrue(data["enabled"])
+            self.assertTrue(data["running"])
+            self.assertEqual(len(data["tasks"]), 1)
+            self.assertEqual(set(data["tasks"][0].keys()), {"id", "title", "status", "error", "playable"})
+            self.assertNotIn("a" * 24, json.dumps(data))

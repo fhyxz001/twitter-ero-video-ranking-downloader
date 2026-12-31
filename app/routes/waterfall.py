@@ -1,11 +1,13 @@
-"""远程视频路由：远端榜单浏览与选择下载。"""
+"""远程视频路由：远端榜单浏览、代理播放与选择下载。"""
 from pathlib import Path
 from typing import List, Optional
+from urllib.parse import urljoin, urlsplit
 
 import requests
-from fastapi import APIRouter
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi import APIRouter, Request
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
+from starlette.background import BackgroundTask
 
 from app.config import (
     ALLOWED_CATEGORY_SLUGS,
@@ -24,13 +26,16 @@ from app.config import (
 from app.downloader import build_proxies, download_items
 from app.history import get_author_sets, get_status_map, normalize_handle
 from app.logging_utils import append_log
-from app.media_api import normalize_waterfall_item
+from app.media_api import USER_AGENT, normalize_waterfall_item
 from app.sources import (
+    ALLOWED_MEDIA_HOSTS,
     SOURCE_SPECS,
     fetch_media_items,
     get_sources_info,
     resolve_source_links,
 )
+
+_PROXY_VIDEO_HOSTS = ALLOWED_MEDIA_HOSTS | {"twiidol.com", "www.twiidol.com"}
 
 _ALLOWED_QUERY_SORTS = {"pv", "favorite", "newest", "duration_desc"}
 
@@ -253,3 +258,97 @@ def api_waterfall_download(body: WaterfallDownloadRequest):
         "skipped": skip_count,
         "failed": fail_count,
     })
+
+
+def _validate_proxy_media_url(value: str) -> str:
+    if not value or len(value) > 2048 or any(c.isspace() for c in value) or "\\" in value:
+        raise ValueError("无效的视频地址")
+    parsed = urlsplit(value)
+    host = (parsed.hostname or "").lower()
+    if (
+        parsed.scheme != "https"
+        or host not in _PROXY_VIDEO_HOSTS
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.port not in (None, 443)
+        or parsed.fragment
+    ):
+        raise ValueError("不允许代理该视频域名")
+    return value
+
+
+@router.get("/api/waterfall/proxy-video")
+def api_waterfall_proxy_video(request: Request, url: str = ""):
+    """通过后端配置的代理流式转发远程视频，并透传 Range 支持进度拖动。"""
+    try:
+        target = _validate_proxy_media_url(url.strip())
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    cfg = get_current_config()
+    proxies = build_proxies(str(cfg.get("proxy", "")).strip())
+    headers = {"User-Agent": USER_AGENT}
+    range_header = request.headers.get("range")
+    if range_header:
+        headers["Range"] = range_header
+
+    session = requests.Session()
+    session.trust_env = False
+    response = None
+    try:
+        for _ in range(5):
+            candidate = _validate_proxy_media_url(target)
+            response = session.get(
+                candidate,
+                headers=headers,
+                proxies=proxies,
+                stream=True,
+                allow_redirects=False,
+                timeout=(10, 30),
+            )
+            if response.is_redirect and response.headers.get("Location"):
+                next_url = urljoin(candidate, response.headers["Location"])
+                response.close()
+                response = None
+                target = next_url
+                continue
+            break
+        else:
+            session.close()
+            return JSONResponse({"ok": False, "error": "视频源重定向次数过多"}, status_code=502)
+    except ValueError as exc:
+        if response is not None:
+            response.close()
+        session.close()
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+    except requests.RequestException as exc:
+        if response is not None:
+            response.close()
+        session.close()
+        return JSONResponse({"ok": False, "error": f"代理视频连接失败：{exc}"}, status_code=502)
+
+    if response is None:
+        session.close()
+        return JSONResponse({"ok": False, "error": "无法获取视频响应"}, status_code=502)
+
+    passthrough_headers = {"Cache-Control": "private, max-age=300"}
+    for key in ("Content-Type", "Content-Length", "Content-Range", "Accept-Ranges"):
+        val = response.headers.get(key)
+        if val:
+            passthrough_headers[key] = val
+    if "Accept-Ranges" not in passthrough_headers:
+        passthrough_headers["Accept-Ranges"] = "bytes"
+
+    def _close_upstream():
+        try:
+            response.close()
+        finally:
+            session.close()
+
+    return StreamingResponse(
+        response.iter_content(chunk_size=128 * 1024),
+        status_code=response.status_code,
+        headers=passthrough_headers,
+        media_type=response.headers.get("Content-Type", "video/mp4"),
+        background=BackgroundTask(_close_upstream),
+    )

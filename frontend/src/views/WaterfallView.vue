@@ -12,6 +12,7 @@ import {
   type WaterfallItem,
 } from '@/api'
 import { useSearchStore } from '@/stores/search'
+import { useStatusStore } from '@/stores/status'
 import { fmtCount, fmtDuration, fmtRelativeTime, safeHttpUrl } from '@/utils/format'
 import VideoPreviewDialog from '@/components/VideoPreviewDialog.vue'
 import FeedPlayerOverlay, { type FeedSlideItem } from '@/components/FeedPlayerOverlay.vue'
@@ -41,6 +42,17 @@ const DEFAULT_SOURCES: SourceInfo[] = [
 const route = useRoute()
 const router = useRouter()
 const searchStore = useSearchStore()
+const statusStore = useStatusStore()
+
+function playableVideoUrl(rawUrl?: string | null): string {
+  const url = (rawUrl || '').trim()
+  if (!url) return ''
+  const hasProxy = Boolean(statusStore.configPermalink?.proxy?.trim())
+  if (hasProxy && url.startsWith('https://')) {
+    return `/api/waterfall/proxy-video?url=${encodeURIComponent(url)}`
+  }
+  return url
+}
 
 const sources = ref<SourceInfo[]>(DEFAULT_SOURCES)
 const currentSource = ref<string>(
@@ -225,7 +237,7 @@ const feedSlides = computed<FeedSlideItem[]>(() =>
   visibleItems.value.map((i) => ({
     id: i.id,
     title: i.title || i.id,
-    videoUrl: i.preview_url || i.url,
+    videoUrl: playableVideoUrl(i.preview_url || i.url),
     posterUrl: i.thumbnail,
     pv: i.pv,
     favoriteCount: i.favorite_count,
@@ -1187,7 +1199,7 @@ onBeforeUnmount(() => {
       :title="previewItem?.title || previewItem?.id || '视频预览'"
       :meta="previewItem ? (previewItem.tweet_account ? `@${previewItem.tweet_account}` : `@${previewItem.id}`) : ''"
       :position-label="previewIndex >= 0 ? `${previewIndex + 1} / ${visibleItems.length}` : ''"
-      :video-url="previewItem?.preview_url || previewItem?.url || ''"
+      :video-url="playableVideoUrl(previewItem?.preview_url || previewItem?.url)"
       :poster-url="previewItem?.thumbnail || ''"
       :pv="previewItem?.pv"
       :favorite-count="previewItem?.favorite_count"
