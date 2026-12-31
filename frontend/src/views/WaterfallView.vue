@@ -15,7 +15,7 @@ import { useSearchStore } from '@/stores/search'
 import { fmtCount, fmtDuration, fmtRelativeTime, safeHttpUrl } from '@/utils/format'
 import VideoPreviewDialog from '@/components/VideoPreviewDialog.vue'
 import FeedPlayerOverlay, { type FeedSlideItem } from '@/components/FeedPlayerOverlay.vue'
-import HistoryManagerDialog from '@/components/HistoryManagerDialog.vue'
+import { useLibraryStore } from '@/stores/library'
 import AppIcon from '@/components/AppIcon.vue'
 
 type LocalSort = 'default' | 'pv' | 'favorite' | 'newest' | 'duration_desc' | 'duration_asc'
@@ -78,7 +78,8 @@ const downloadingFeedId = ref<string | null>(null)
 const settingsOpen = ref(false)
 const settingsPerPage = ref<number>(30)
 const mobileFiltersOpen = ref(false)
-const historyOpen = ref(false)
+const library = useLibraryStore()
+watch(() => library.revision, resetAndLoad)
 const previewOpen = ref(false)
 const previewItemId = ref<string | null>(null)
 const feedOpen = ref(false)
@@ -816,7 +817,8 @@ onBeforeUnmount(() => {
           :key="src.id"
           type="button"
           class="source-pill"
-          :class="{ 'is-active': src.id === currentSource }"
+          role="tab"
+          :aria-selected="src.id === currentSource"
           @click="switchSource(src.id)"
         >
           {{ src.label }}
@@ -835,7 +837,8 @@ onBeforeUnmount(() => {
           :key="r.code"
           type="button"
           class="channel-tab"
-          :class="{ 'is-active': r.code === currentRange }"
+          role="tab"
+          :aria-selected="r.code === currentRange"
           @click="switchRange(r.code)"
         >
           {{ r.name }}
@@ -848,7 +851,8 @@ onBeforeUnmount(() => {
           :key="r.code"
           type="button"
           class="channel-tab"
-          :class="{ 'is-active': r.code === currentRange }"
+          role="tab"
+          :aria-selected="r.code === currentRange"
           @click="switchRange(r.code)"
         >
           {{ r.name }}
@@ -856,17 +860,15 @@ onBeforeUnmount(() => {
       </div>
 
       <div class="rank-bar-actions">
-        <el-button size="small" :disabled="visibleItems.length === 0" @click="openFeedMode">
-          <AppIcon name="maximize" :size="13" />
+        <el-button type="primary" :disabled="visibleItems.length === 0" @click="openFeedMode">
+          <AppIcon name="play-fill" :size="16" />
           沉浸刷片
         </el-button>
-        <el-button size="small" @click="historyOpen = true">
-          <AppIcon name="history" :size="13" />
-          关注/历史
+        <el-button title="设置" @click="settingsOpen = true">
+          <AppIcon name="settings" :size="16" />设置
         </el-button>
-        <el-button size="small" @click="settingsOpen = true">设置</el-button>
-        <el-button size="small" @click="refresh">
-          <AppIcon name="refresh" :size="13" :class="{ spin: loading }" />
+        <el-button @click="refresh">
+          <AppIcon name="refresh" :size="16" :class="{ spin: loading }" />
           {{ currentRange === 'random' ? '换一批' : '刷新' }}
         </el-button>
       </div>
@@ -878,15 +880,17 @@ onBeforeUnmount(() => {
         <button
           type="button"
           class="filter-chip mobile-filter-toggle"
+          :aria-expanded="mobileFiltersOpen"
           :class="{ 'is-active': mobileFiltersOpen || activeFilterCount > 0 }"
           @click="mobileFiltersOpen = !mobileFiltersOpen"
         >
-          <AppIcon name="sliders" :size="12" />
+          <AppIcon name="sliders" :size="16" />
           <span>筛选{{ activeFilterCount > 0 ? ` (${activeFilterCount})` : '' }}</span>
           <AppIcon :name="mobileFiltersOpen ? 'chevron-up' : 'chevron-down'" :size="12" />
         </button>
         <span class="mobile-head-meta">
           <template v-if="loading">加载中…</template>
+          <span v-else-if="loadError" class="err-inline">{{ loadError }}</span>
           <template v-else>{{ visibleItems.length }} / {{ items.length }}</template>
         </span>
       </div>
@@ -936,6 +940,7 @@ onBeforeUnmount(() => {
       <div class="sub-actions">
         <el-button
           v-if="undownloadedVisibleCount > 0 && undownloadedVisibleCount < visibleItems.length"
+          class="select-undownloaded"
           size="small"
           @click="selectUndownloaded"
         >
@@ -943,9 +948,6 @@ onBeforeUnmount(() => {
         </el-button>
         <el-button size="small" :disabled="visibleItems.length === 0" @click="toggleSelectAll">
           {{ allSelected ? '取消全选' : '全选' }}
-        </el-button>
-        <el-button size="small" type="primary" :disabled="selectedIds.size === 0 || loading" @click="downloadSelected">
-          下载选中{{ selectedIds.size > 0 ? ` (${selectedIds.size})` : '' }}
         </el-button>
       </div>
     </div>
@@ -981,11 +983,12 @@ onBeforeUnmount(() => {
             class="wf-card"
             :class="{ 'is-selected': selectedIds.has(item.id), 'is-dim': item.ignored || item.author_relation === 'block' }"
           >
-            <div class="wf-cover" @click="openPreview(item)">
+            <div class="dy-cover wf-cover">
               <button
                 type="button"
                 class="media-check wf-check"
                 :class="{ 'is-checked': selectedIds.has(item.id) }"
+                :aria-pressed="selectedIds.has(item.id)"
                 :aria-label="selectedIds.has(item.id) ? '取消选择' : '选择视频'"
                 @click.stop="toggleSelect(item)"
               >
@@ -1022,8 +1025,6 @@ onBeforeUnmount(() => {
                 <AppIcon name="film" :size="28" />
               </div>
 
-              <div class="wf-scrim" aria-hidden="true" />
-
               <div class="wf-metrics">
                 <div class="metric-left">
                   <span
@@ -1031,25 +1032,25 @@ onBeforeUnmount(() => {
                     class="metric"
                     :title="item.likes_estimated ? `估算点赞数：${item.favorite_count}` : `${item.favorite_count} 次收藏/点赞`"
                   >
-                    <AppIcon name="heart-outline" :size="13" :stroke-width="2" />
+                    <AppIcon name="heart" :size="16" />
                     <span>{{ item.likes_estimated ? '≈' : '' }}{{ fmtCount(item.favorite_count) }}</span>
                   </span>
                   <span v-if="item.pv != null" class="metric metric-pv" :title="`${item.pv} 次播放`">
-                    {{ fmtCount(item.pv) }}
+                    <AppIcon name="play-fill" :size="15" />{{ fmtCount(item.pv) }}
                   </span>
                 </div>
-                <span v-if="fmtDuration(item.duration)" class="dur-badge text-monospace">
+                <span v-if="fmtDuration(item.duration)" class="dy-duration">
                   {{ fmtDuration(item.duration) }}
                 </span>
               </div>
 
-              <div class="wf-play-overlay" aria-hidden="true">
-                <AppIcon name="play-fill" :size="32" class="play-glyph" />
-              </div>
+              <button type="button" class="dy-play-overlay" :aria-label="`播放 ${item.title || item.id}`" @click="openPreview(item)">
+                <AppIcon name="play-fill" :size="40" />
+              </button>
             </div>
 
             <div class="wf-info">
-              <div class="wf-title" :title="item.title || item.id">
+              <div class="dy-card-title" :title="item.title || item.id">
                 {{ item.title || item.id }}
               </div>
               <div class="wf-author-row">
@@ -1070,7 +1071,9 @@ onBeforeUnmount(() => {
                     class="mini-inline-btn"
                     title="只看该作者"
                     @click.stop="filterByAuthor(item.tweet_account)"
-                  >筛</button>
+                  >
+                    <AppIcon name="sliders" :size="14" />
+                  </button>
                   <span v-if="fmtRelativeTime(item.posted_at)" class="wf-date">
                     · {{ fmtRelativeTime(item.posted_at) }}
                   </span>
@@ -1078,7 +1081,7 @@ onBeforeUnmount(() => {
 
                 <div class="wf-source-actions">
                   <span v-if="item.comment_count && item.comment_count > 0" class="wf-comment" title="评论数">
-                    <AppIcon name="message" :size="11" />
+                    <AppIcon name="message" :size="14" />
                     {{ fmtCount(item.comment_count) }}
                   </span>
                   <a
@@ -1090,8 +1093,7 @@ onBeforeUnmount(() => {
                     title="打开原帖"
                     @click.stop
                   >
-                    <AppIcon name="external" :size="12" />
-                    <span>原帖</span>
+                    <AppIcon name="share" :size="16" />
                   </a>
                   <button
                     v-else-if="item.url_cd || item.source_clip_id"
@@ -1153,7 +1155,7 @@ onBeforeUnmount(() => {
             {{ allSelected ? '取消全选' : '全选已加载' }}
           </el-button>
           <el-button size="small" type="primary" :disabled="loading" @click="downloadSelected">
-            立即下载
+            <AppIcon name="download" :size="14" />立即下载
           </el-button>
         </div>
       </div>
@@ -1203,6 +1205,7 @@ onBeforeUnmount(() => {
       :has-next="previewIndex >= 0 && previewIndex < visibleItems.length - 1"
       :show-download="true"
       :show-ignore="true"
+      :show-author-actions="true"
       :downloaded="Boolean(previewItem?.downloaded)"
       :downloading="downloadingSingle"
       @prev="stepPreview(-1)"
@@ -1219,14 +1222,13 @@ onBeforeUnmount(() => {
       :start-index="feedStartIndex"
       :show-download="true"
       :show-ignore="true"
+      :show-author-actions="true"
       :downloading-id="downloadingFeedId"
       @download="downloadFromFeed"
       @ignore="ignoreFromFeed"
       @set-author="setAuthorFromFeed"
       @need-more="loadMore(false)"
     />
-
-    <HistoryManagerDialog v-model="historyOpen" @changed="resetAndLoad" />
   </div>
 </template>
 
@@ -1247,10 +1249,8 @@ onBeforeUnmount(() => {
 .source-pills {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 3px;
-  border-radius: 10px;
-  background: var(--dy-surface);
+  gap: 24px;
+  border-bottom: 1px solid var(--dy-line);
   max-width: 100%;
   overflow-x: auto;
   scrollbar-width: none;
@@ -1259,14 +1259,14 @@ onBeforeUnmount(() => {
   display: none;
 }
 .source-pill {
-  height: 28px;
-  padding: 0 12px;
+  position: relative;
+  height: 40px;
+  padding: 0 2px;
   border: none;
-  border-radius: 7px;
   background: transparent;
   color: var(--dy-text-2);
   font-family: inherit;
-  font-size: 12.5px;
+  font-size: 17px;
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
@@ -1274,8 +1274,18 @@ onBeforeUnmount(() => {
 .source-pill:hover {
   color: #fff;
 }
-.source-pill.is-active {
+.source-pill[aria-selected="true"]::after {
+  content: '';
+  position: absolute;
+  bottom: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 26px;
+  height: 3px;
+  border-radius: 2px;
   background: var(--dy-red);
+}
+.source-pill[aria-selected="true"] {
   color: #fff;
   font-weight: 600;
 }
@@ -1300,12 +1310,12 @@ onBeforeUnmount(() => {
 }
 
 .channel-tab {
-  height: 36px;
-  padding: 0 13px;
+  height: 34px;
+  padding: 0 14px;
   border: none;
   border-radius: 8px;
-  background: transparent;
-  color: rgba(255, 255, 255, 0.6);
+  background: var(--dy-fill);
+  color: var(--dy-text-2);
   font-family: inherit;
   font-size: 15px;
   font-weight: 500;
@@ -1314,11 +1324,11 @@ onBeforeUnmount(() => {
 }
 .channel-tab:hover {
   color: #fff;
-  background: rgba(255, 255, 255, 0.06);
+  background: var(--dy-fill-hover);
 }
-.channel-tab.is-active {
-  background: rgba(255, 255, 255, 0.12);
-  color: #fff;
+.channel-tab[aria-selected="true"] {
+  background: white;
+  color: var(--dy-bg);
   font-weight: 600;
 }
 
@@ -1361,12 +1371,13 @@ onBeforeUnmount(() => {
   gap: 8px;
   flex-wrap: wrap;
 }
+.sub-filters :deep(.el-select__wrapper) { min-height: 30px; }
 .filter-chip {
-  height: 24px;
-  padding: 0 9px;
-  border: 1px solid var(--dy-line-strong);
-  border-radius: 5px;
-  background: transparent;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: var(--dy-fill);
   color: var(--dy-text-2);
   font-family: inherit;
   font-size: 12px;
@@ -1374,11 +1385,12 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 .filter-chip:hover {
+  background: var(--dy-fill-hover);
   color: #fff;
 }
 .filter-chip.is-active {
   background: rgba(254, 44, 85, 0.15);
-  border-color: rgba(254, 44, 85, 0.55);
+  border-color: var(--dy-red);
   color: #fff;
 }
 .channel-meta {
@@ -1406,31 +1418,10 @@ onBeforeUnmount(() => {
 }
 
 .wf-card {
-  background: transparent;
+  container-type: inline-size;
 }
 .wf-card.is-dim {
   opacity: 0.55;
-}
-
-.wf-cover {
-  position: relative;
-  border-radius: 12px;
-  overflow: hidden;
-  background: var(--dy-surface);
-  cursor: pointer;
-  border: 2px solid transparent;
-  transition: border-color 0.14s ease;
-}
-.wf-card.is-selected .wf-cover {
-  border-color: var(--dy-red);
-}
-.wf-cover img {
-  width: 100%;
-  display: block;
-  transition: transform 0.28s ease;
-}
-.wf-cover:hover img {
-  transform: scale(1.04);
 }
 
 .wf-placeholder {
@@ -1445,6 +1436,7 @@ onBeforeUnmount(() => {
   opacity: 0;
 }
 .wf-card:hover .wf-check,
+.wf-check:focus-visible,
 .wf-check.is-checked {
   opacity: 1;
 }
@@ -1466,7 +1458,8 @@ onBeforeUnmount(() => {
   cursor: pointer;
   opacity: 0;
 }
-.wf-card:hover .wf-ignore-btn {
+.wf-card:hover .wf-ignore-btn,
+.wf-ignore-btn:focus-visible {
   opacity: 1;
 }
 .wf-ignore-btn:hover {
@@ -1492,6 +1485,7 @@ onBeforeUnmount(() => {
   right: 8px;
   z-index: 4;
   display: flex;
+  pointer-events: none;
   align-items: center;
   gap: 4px;
 }
@@ -1543,14 +1537,6 @@ onBeforeUnmount(() => {
   color: #161823;
 }
 
-.wf-scrim {
-  position: absolute;
-  inset: auto 0 0 0;
-  height: 44%;
-  background: linear-gradient(to top, rgba(0, 0, 0, 0.72) 0%, rgba(0, 0, 0, 0) 100%);
-  pointer-events: none;
-}
-
 .wf-metrics {
   position: absolute;
   left: 9px;
@@ -1580,46 +1566,7 @@ onBeforeUnmount(() => {
 .metric-pv {
   color: rgba(255, 255, 255, 0.82);
 }
-.dur-badge {
-  font-size: 10.5px;
-  padding: 1px 5px;
-  border-radius: 4px;
-  background: rgba(0, 0, 0, 0.56);
-  color: rgba(255, 255, 255, 0.92);
-}
-
-.wf-play-overlay {
-  position: absolute;
-  inset: 0;
-  z-index: 2;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: rgba(0, 0, 0, 0.22);
-  opacity: 0;
-  transition: opacity 0.16s ease;
-}
-.wf-cover:hover .wf-play-overlay {
-  opacity: 1;
-}
-.play-glyph {
-  color: rgba(255, 255, 255, 0.92);
-}
-
-.wf-info {
-  padding: 9px 2px 0;
-}
-.wf-title {
-  font-size: 13.5px;
-  font-weight: 400;
-  line-height: 19px;
-  color: var(--dy-text-1);
-  word-break: break-all;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
+.wf-info { padding-top: 8px; }
 
 .wf-author-row {
   margin-top: 6px;
@@ -1636,8 +1583,8 @@ onBeforeUnmount(() => {
   overflow: hidden;
 }
 .wf-author {
-  font-size: 12px;
-  color: rgba(255, 255, 255, 0.52);
+  font-size: 13px;
+  color: var(--dy-text-3);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1651,9 +1598,8 @@ onBeforeUnmount(() => {
   border: none;
   border-radius: 3px;
   padding: 0 4px;
-  height: 16px;
-  font-size: 10px;
-  background: rgba(255, 255, 255, 0.08);
+  height: 24px;
+  background: transparent;
   color: rgba(255, 255, 255, 0.65);
   cursor: pointer;
 }
@@ -1758,7 +1704,28 @@ onBeforeUnmount(() => {
   gap: 8px;
 }
 
+@container (max-width: 226px) {
+  .wf-top-right {
+    top: 6px;
+    right: 6px;
+    flex-direction: column-reverse;
+    align-items: flex-end;
+    gap: 2px;
+  }
+  .wf-cover > img { min-height: 104px; object-fit: cover; }
+  .wf-metrics { left: 6px; right: 6px; }
+  .metric-left { gap: 4px; }
+  .metric { font-size: 11px; gap: 2px; }
+  .wf-date { display: none; }
+}
+@container (max-width: 185px) {
+  .metric-pv:not(:only-child), .wf-comment { display: none; }
+}
 @media (max-width: 640px) {
+  .waterfall-page { gap: 10px; }
+  .source-pills { gap: 20px; }
+  .source-pill { height: 34px; font-size: 16px; }
+  .channel-bar { gap: 8px; }
   .channel-tabs {
     flex-wrap: nowrap;
     overflow-x: auto;
@@ -1784,7 +1751,7 @@ onBeforeUnmount(() => {
     display: none;
   }
   .rank-bar-actions :deep(.el-button) {
-    flex-shrink: 0;
+    flex: 1;
   }
   .mobile-filter-head {
     display: flex;
@@ -1809,19 +1776,18 @@ onBeforeUnmount(() => {
   .sub-filter-bar.is-mobile-open .sub-filters {
     display: flex;
   }
-  .sub-actions {
-    margin-left: auto;
-  }
+  .sub-actions { margin-left: auto; }
+  .sub-filter-bar { gap: 6px; padding-bottom: 0; border: none; }
+  .sub-filters { order: 3; padding-top: 4px; }
+  .sub-filters :deep(.el-select) { flex: 1 1 95px; }
+  .sub-filter-bar:not(.is-mobile-open) .select-undownloaded { display: none; }
   .mini-inline-btn {
     height: 22px;
     padding: 0 7px;
     font-size: 11px;
   }
-  .wf-date {
-    display: none;
-  }
   .masonry-grid {
-    gap: 10px;
+    gap: 8px;
   }
   .masonry-col {
     gap: 14px;

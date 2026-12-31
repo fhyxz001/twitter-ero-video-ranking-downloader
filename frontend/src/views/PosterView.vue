@@ -321,7 +321,7 @@ onBeforeUnmount(() => {
     <header class="profile-head">
       <div class="profile-left">
         <div class="profile-avatar" aria-hidden="true">
-          <AppIcon name="film" :size="26" />
+          <AppIcon name="library" :size="32" filled />
         </div>
         <div class="profile-info">
           <h1 class="profile-name">{{ displayTitle }}</h1>
@@ -338,19 +338,16 @@ onBeforeUnmount(() => {
       </div>
 
       <div class="hero-actions">
-        <el-button :disabled="items.length === 0" @click="openFeedMode">
-          <AppIcon name="maximize" :size="14" />
+        <el-button type="primary" :disabled="items.length === 0" @click="openFeedMode">
+          <AppIcon name="play-fill" :size="16" />
           沉浸刷片
         </el-button>
         <el-button @click="loadItems">
-          <AppIcon name="refresh" :size="14" :class="{ spin: loading }" />
+          <AppIcon name="refresh" :size="16" :class="{ spin: loading }" />
           刷新
         </el-button>
         <el-button :disabled="items.length === 0" @click="toggleSelectAll">
           {{ allSelected ? '取消全选' : '全选本页' }}
-        </el-button>
-        <el-button type="danger" :disabled="selectedKeys.size === 0" @click="batchDelete">
-          批量删除{{ selectedKeys.size > 0 ? ` (${selectedKeys.size})` : '' }}
         </el-button>
       </div>
     </header>
@@ -361,7 +358,8 @@ onBeforeUnmount(() => {
         <button
           type="button"
           class="u-tab"
-          :class="{ 'is-active': folderFilter === '' }"
+          role="tab"
+          :aria-selected="folderFilter === ''"
           @click="selectFolder('')"
         >
           <span>全部</span>
@@ -371,7 +369,8 @@ onBeforeUnmount(() => {
           v-if="rootFolderEntry && subFolders.length > 0"
           type="button"
           class="u-tab"
-          :class="{ 'is-active': folderFilter === ROOT_FOLDER_TOKEN }"
+          role="tab"
+          :aria-selected="folderFilter === ROOT_FOLDER_TOKEN"
           @click="selectFolder(ROOT_FOLDER_TOKEN)"
         >
           <span>根目录</span>
@@ -382,7 +381,8 @@ onBeforeUnmount(() => {
           :key="f.folder"
           type="button"
           class="u-tab"
-          :class="{ 'is-active': folderFilter === f.folder }"
+          role="tab"
+          :aria-selected="folderFilter === f.folder"
           @click="selectFolder(f.folder)"
         >
           <span>{{ f.folder }}</span>
@@ -457,9 +457,9 @@ onBeforeUnmount(() => {
         <div class="dock-actions">
           <el-button size="small" @click="clearSelection">取消</el-button>
           <el-button size="small" @click="toggleSelectAll">
-            {{ allSelected ? '反选' : '全选本页' }}
+            {{ allSelected ? '取消全选' : '全选本页' }}
           </el-button>
-          <el-button size="small" type="primary" @click="batchDelete">删除</el-button>
+          <el-button size="small" type="primary" @click="batchDelete"><AppIcon name="trash" :size="14" />批量删除</el-button>
         </div>
       </div>
     </Transition>
@@ -528,8 +528,9 @@ onBeforeUnmount(() => {
 }
 
 .profile-avatar {
-  width: 56px;
-  height: 56px;
+  width: 72px;
+  height: 72px;
+  border: 2px solid var(--dy-line-strong);
   border-radius: 50%;
   background: var(--dy-surface);
   color: rgba(255, 255, 255, 0.8);
@@ -541,11 +542,12 @@ onBeforeUnmount(() => {
 
 .profile-info {
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .profile-name {
   margin: 0;
-  font-size: 20px;
+  font-size: 22px;
   font-weight: 600;
   color: #fff;
   line-height: 1.3;
@@ -597,13 +599,14 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 24px;
-  flex-wrap: wrap;
+  flex: 1;
+  overflow-x: auto;
+  min-width: 0;
+  scrollbar-width: none;
 }
 @media (max-width: 640px) {
   .folder-tabs {
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    width: 100%;
+    flex: 0 0 100%;
     gap: 18px;
     scrollbar-width: none;
   }
@@ -621,9 +624,9 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 5px;
   font-family: inherit;
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 500;
-  color: rgba(255, 255, 255, 0.5);
+  color: var(--dy-text-3);
   cursor: pointer;
   white-space: nowrap;
   flex-shrink: 0;
@@ -631,16 +634,17 @@ onBeforeUnmount(() => {
 .u-tab:hover {
   color: rgba(255, 255, 255, 0.85);
 }
-.u-tab.is-active {
+.u-tab[aria-selected="true"] {
   color: #fff;
   font-weight: 600;
 }
-.u-tab.is-active::after {
+.u-tab[aria-selected="true"]::after {
   content: '';
   position: absolute;
-  left: 0;
-  right: 0;
-  bottom: -1px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 26px;
+  bottom: 0;
   height: 3px;
   background: var(--dy-red);
   border-radius: 2px;
@@ -651,7 +655,7 @@ onBeforeUnmount(() => {
   color: rgba(255, 255, 255, 0.42);
   font-weight: 400;
 }
-.u-tab.is-active .u-count {
+.u-tab[aria-selected="true"] .u-count {
   color: rgba(255, 255, 255, 0.72);
 }
 
@@ -659,7 +663,7 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding-bottom: 8px;
+  padding-bottom: 6px;
 }
 
 .grid-stage {
@@ -683,6 +687,18 @@ onBeforeUnmount(() => {
 }
 
 @media (max-width: 640px) {
+  .poster-page { gap: 12px; }
+  .profile-head { gap: 12px; padding: 0; }
+  .profile-avatar { width: 54px; height: 54px; }
+  .profile-name { font-size: 18px; }
+  .stat-filter, .err-inline { overflow-wrap: anywhere; }
+  .hero-actions { width: 100%; }
+  .hero-actions :deep(.el-button) { flex: 1; }
+  .underline-bar { gap: 8px; border: 0; }
+  .folder-tabs { border-bottom: 1px solid var(--dy-line); }
+  .bar-controls { padding-bottom: 0; }
+  .pager-wrap :deep(.el-pagination) { justify-content: center; flex-wrap: wrap; row-gap: 8px; }
+  .pager-wrap :deep(.el-pager li) { min-width: 26px; margin-inline: 0; }
   .poster-page.has-dock .pager-wrap {
     padding-bottom: calc(var(--dy-bottomnav-h) + 84px);
   }

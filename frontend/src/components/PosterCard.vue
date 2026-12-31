@@ -42,11 +42,12 @@ function fmtSize(b: number): string {
 
 <template>
   <article class="poster-card" :class="{ 'is-selected': selected }">
-    <div class="cover-box" @click="emit('preview')">
+    <div class="dy-cover cover-box">
       <button
         type="button"
         class="media-check card-check"
         :class="{ 'is-checked': selected }"
+        :aria-pressed="selected"
         :aria-label="selected ? '取消选择' : '选择视频'"
         @click.stop="emit('toggle-select')"
       >
@@ -64,26 +65,24 @@ function fmtSize(b: number): string {
         <AppIcon name="film" :size="28" />
       </div>
 
-      <div class="cover-scrim" aria-hidden="true" />
-
       <div class="cover-bottom">
         <span class="cover-stat">
-          <AppIcon name="play" :size="11" />
+          <AppIcon name="drive" :size="14" />
           <span>{{ fmtSize(item.size) }}</span>
         </span>
         <div class="cover-right-tags">
-          <span v-if="durationLabel" class="cover-strm text-monospace">{{ durationLabel }}</span>
+          <span v-if="durationLabel" class="dy-duration">{{ durationLabel }}</span>
           <span v-if="isStrm" class="cover-strm">STRM</span>
         </div>
       </div>
 
-      <div class="play-overlay" aria-hidden="true">
-        <AppIcon name="play-fill" :size="30" class="play-glyph" />
-      </div>
+      <button type="button" class="dy-play-overlay" :aria-label="`播放 ${item.video}`" @click="emit('preview')">
+        <AppIcon name="play-fill" :size="40" />
+      </button>
     </div>
 
     <div class="card-info">
-      <div class="card-title" :title="item.video">{{ item.video }}</div>
+      <div class="dy-card-title" :title="item.video">{{ item.meta_title || item.video }}</div>
       <div class="card-meta">
         <div class="card-source">
           <a
@@ -105,14 +104,17 @@ function fmtSize(b: number): string {
             title="打开原帖"
             @click.stop
           >
-            <AppIcon name="external" :size="12" />
+            <AppIcon name="share" :size="15" />
           </a>
           <span v-if="relativeTimeLabel" class="source-time">· {{ relativeTimeLabel }}</span>
         </div>
         <div class="card-ops">
-          <button type="button" class="op-link" @click="emit('replace-cover')">换封面</button>
-          <span class="op-sep" aria-hidden="true">·</span>
-          <button type="button" class="op-link is-danger" @click="emit('delete')">删除</button>
+          <button type="button" class="op-link" title="换封面" aria-label="换封面" @click="emit('replace-cover')">
+            <AppIcon name="image" :size="16" />
+          </button>
+          <button type="button" class="op-link is-danger" title="删除" aria-label="删除" @click="emit('delete')">
+            <AppIcon name="trash" :size="16" />
+          </button>
         </div>
       </div>
     </div>
@@ -121,34 +123,14 @@ function fmtSize(b: number): string {
 
 <style scoped>
 .poster-card {
+  min-width: 0;
   display: flex;
   flex-direction: column;
   background: transparent;
 }
 
-.cover-box {
-  position: relative;
-  aspect-ratio: 16 / 10;
-  border-radius: 12px;
-  background: var(--dy-surface);
-  cursor: pointer;
-  overflow: hidden;
-  border: 2px solid transparent;
-  transition: border-color 0.14s ease;
-}
-.poster-card.is-selected .cover-box {
-  border-color: var(--dy-red);
-}
-.cover-box img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  display: block;
-  transition: transform 0.28s ease;
-}
-.cover-box:hover img {
-  transform: scale(1.04);
-}
+.cover-box { aspect-ratio: 3 / 4; }
+.cover-box img { height: 100%; object-fit: cover; }
 
 .cover-placeholder {
   width: 100%;
@@ -159,18 +141,11 @@ function fmtSize(b: number): string {
   color: rgba(255, 255, 255, 0.22);
 }
 
-.cover-scrim {
-  position: absolute;
-  inset: auto 0 0 0;
-  height: 46%;
-  background: linear-gradient(to top, rgba(0, 0, 0, 0.68) 0%, rgba(0, 0, 0, 0) 100%);
-  pointer-events: none;
-}
-
 .card-check {
   opacity: 0;
 }
 .poster-card:hover .card-check,
+.card-check:focus-visible,
 .card-check.is-checked {
   opacity: 1;
 }
@@ -179,10 +154,6 @@ function fmtSize(b: number): string {
     opacity: 0.9;
     width: 26px;
     height: 26px;
-  }
-  .op-link {
-    padding: 4px 2px;
-    font-size: 12px;
   }
   .source-icon {
     padding: 4px;
@@ -228,43 +199,10 @@ function fmtSize(b: number): string {
   letter-spacing: 0.03em;
 }
 
-.play-overlay {
-  position: absolute;
-  inset: 0;
-  z-index: 2;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: rgba(0, 0, 0, 0.22);
-  opacity: 0;
-  transition: opacity 0.16s ease;
-}
-.cover-box:hover .play-overlay {
-  opacity: 1;
-}
-.play-glyph {
-  color: rgba(255, 255, 255, 0.92);
-}
-
-.card-info {
-  padding: 9px 2px 2px;
-}
-
-.card-title {
-  font-size: 14px;
-  font-weight: 400;
-  line-height: 20px;
-  color: var(--dy-text-1);
-  word-break: break-all;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  min-height: 40px;
-}
+.card-info { padding: 8px 0 0; }
 
 .card-meta {
-  margin-top: 6px;
+  margin-top: 2px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -326,8 +264,9 @@ function fmtSize(b: number): string {
   background: transparent;
   padding: 0;
   font-family: inherit;
-  font-size: 12px;
-  color: var(--dy-text-2);
+  width: 28px;
+  height: 30px;
+  color: var(--dy-text-3);
   cursor: pointer;
 }
 .op-link:hover {
@@ -336,7 +275,12 @@ function fmtSize(b: number): string {
 .op-link.is-danger:hover {
   color: var(--dy-red);
 }
-.op-sep {
-  color: var(--dy-text-3);
+@media (max-width: 640px) {
+  .source-time { display: none; }
+  .card-ops { gap: 0; }
+  .card-meta { gap: 2px; }
+  .cover-bottom { left: 6px; right: 6px; gap: 3px; }
+  .cover-stat { font-size: 11px; }
+  .cover-strm { position: absolute; right: 0; bottom: 22px; }
 }
 </style>
