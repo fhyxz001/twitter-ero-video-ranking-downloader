@@ -9,5 +9,11 @@ services:
     volumes:
       - /vol1/1000/AdultMedia/tw:/data/downloads
       - ./config.json:/app/config.json
+      - xtok-state:/data/xtok-state
     environment:
       - TZ=Asia/Shanghai
+      - XTOK_API_TOKEN=${XTOK_API_TOKEN:-}
+      - XTOK_TASK_DB=/data/xtok-state/tasks.db
+
+volumes:
+  xtok-state:
