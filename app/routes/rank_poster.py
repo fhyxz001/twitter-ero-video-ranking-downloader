@@ -1,8 +1,9 @@
 """排行榜海报路由：图片流 + 序号对应的下载链接列表。"""
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 from fastapi.responses import FileResponse, JSONResponse
 
 from app.logging_utils import append_log
+from app.offload import site_bound
 from app.rank_poster import (
     MAX_GROUPS,
     RANGE_LABELS,
@@ -11,8 +12,9 @@ from app.rank_poster import (
     get_snapshot,
     resolve_range,
 )
+from app.security import require_admin
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(require_admin)])
 
 
 def _validate(type_value: str, groups: int):
@@ -31,6 +33,7 @@ def _validate(type_value: str, groups: int):
 
 
 @router.get("/api/rank-poster/image")
+@site_bound
 def api_rank_poster_image(type: str = "day", groups: int = 1):
     """返回拼图图片流：每行 2 张、每 10 张一组，组数由 groups 决定。"""
     range_key, error = _validate(type, groups)
@@ -47,11 +50,12 @@ def api_rank_poster_image(type: str = "day", groups: int = 1):
     return FileResponse(
         str(path),
         media_type="image/jpeg",
-        headers={"Cache-Control": "public, max-age=600"},
+        headers={"Cache-Control": "private, max-age=600"},
     )
 
 
 @router.get("/api/rank-poster/links")
+@site_bound
 def api_rank_poster_links(type: str = "day", groups: int = 1):
     """返回与图片序号一一对应的视频下载地址列表。"""
     range_key, error = _validate(type, groups)

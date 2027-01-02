@@ -27,13 +27,6 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# Install system packages (curl 仅用于健康检查)
-RUN sed -i 's|http://deb.debian.org|https://deb.debian.org|g' \
-        /etc/apt/sources.list.d/*.list /etc/apt/sources.list 2>/dev/null || true; \
-    apt-get update -o Acquire::Retries=3; \
-    apt-get install -y --no-install-recommends curl; \
-    rm -rf /var/lib/apt/lists/*
-
 # 只拷贝依赖，并移除 pip（运行时用不到）
 COPY --from=python-builder /install/lib/python3.11/site-packages \
      /usr/local/lib/python3.11/site-packages
@@ -51,9 +44,10 @@ COPY static /app/static
 # Copy built frontend from builder stage
 COPY --from=frontend-builder /static/dist /app/static/dist
 
+# 默认以 root 启动以兼容已有部署；设置 PUID / PGID 后 main.py 会整理权限并切换到该用户
 EXPOSE 2617
 
-HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
-  CMD curl -fsS http://localhost:2617/health || exit 1
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+  CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:2617/health', timeout=4)"]
 
 CMD ["python", "main.py"]

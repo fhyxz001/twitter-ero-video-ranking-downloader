@@ -12,11 +12,13 @@ from io import BytesIO
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-import requests
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
+from app.images import open_image
 from app.logging_utils import append_log
-from app.paths import APP_DIR
+from app.media_rules import check_cover_url, is_cover_url
+from app.net import open_url, public_http_url, read_limited
+from app.paths import CACHE_DIR as CACHE_ROOT
 
 # 传入的查询类型 → 站点榜单档位。站点没有真正的年榜，year 归到总榜 all。
 TYPE_TO_RANGE = {
@@ -43,7 +45,9 @@ MAX_GROUPS = 10
 SNAPSHOT_TTL = 600  # 榜单快照缓存秒数
 THUMB_WORKERS = 6
 THUMB_TIMEOUT = 15
-CACHE_DIR = APP_DIR / ".rank_poster_cache"
+THUMB_MAX_BYTES = 15 * 1024 * 1024
+CACHE_DIR = CACHE_ROOT / ".rank_poster_cache"
+CACHE_MAX_AGE = 7 * 86400  # 榜单每天都变，旧拼图在启动时清理
 
 _snapshot_cache: Dict[Tuple[str, int], Tuple[float, List[dict]]] = {}
 _snapshot_lock = threading.Lock()
@@ -71,7 +75,7 @@ def resolve_range(type_value: str) -> Optional[str]:
 def _build_proxies():
     # 延迟导入，避免仅做图片渲染时也拉起配置/调度器依赖
     from app.config import get_current_config
-    from app.downloader import build_proxies
+    from app.net import build_proxies
 
     return build_proxies(str(get_current_config().get("proxy", "")).strip())
 
@@ -85,16 +89,16 @@ def get_snapshot(range_key: str, groups: int) -> List[dict]:
         if cached and cached[0] > now:
             return list(cached[1])
 
-    from app.media_api import fetch_pektino_media
+    from app.sources import fetch_media_items
 
     proxies = _build_proxies()
     needed = groups * GROUP_SIZE
     per_page = 100 if needed > 50 else (50 if needed > 10 else 10)
     items: List[dict] = []
     page = 1
-    while len(items) < needed:
-        page_items, has_next = fetch_pektino_media(
-            proxies, range_key, page=page, per_page=per_page
+    while len(items) < needed and page <= 10:
+        page_items, has_next = fetch_media_items(
+            proxies, "pektino", range_key, page=page, per_page=per_page
         )
         if not page_items:
             break
@@ -148,12 +152,8 @@ def render_collage(groups: int, items: List[dict]) -> Image.Image:
     urls = [str(item.get("thumbnail", "")).strip() for item in items]
     thumbnails = _download_thumbnails(urls, proxies)
 
-    cells: List[Image.Image] = []
-    for thumbnail in thumbnails[: groups * GROUP_SIZE]:
-        if thumbnail is not None:
-            cells.append(ImageOps.contain(thumbnail, (CELL_W, CELL_H), Image.LANCZOS))
-        else:
-            cells.append(_get_placeholder())
+    cells = [_get_placeholder() if thumbnail is None else thumbnail
+             for thumbnail in thumbnails[: groups * GROUP_SIZE]]
 
     # 按每行 COLS 张分行，行高取该行最高图片
     rows = [cells[i : i + COLS] for i in range(0, len(cells), COLS)]
@@ -192,16 +192,16 @@ def _download_one(url: str, proxies) -> Optional[Image.Image]:
     if not url:
         return None
     try:
-        resp = requests.get(
-            url,
-            timeout=THUMB_TIMEOUT,
-            proxies=proxies or None,
-        )
-        if resp.status_code != 200 or not resp.content:
-            return None
-        image = Image.open(BytesIO(resp.content))
-        image.load()
-        return image.convert("RGB")
+        # 封面地址来自站点返回的数据：已知图床逐跳校验域名，其余只允许公网地址
+        known = is_cover_url(url)
+        with open_url(url, policy=check_cover_url if known else public_http_url, proxies=proxies,
+                      public_only=not known, timeout=THUMB_TIMEOUT) as resp:
+            if resp.status_code != 200:
+                return None
+            content = read_limited(resp, THUMB_MAX_BYTES)
+        with open_image(BytesIO(content)) as image:
+            # 当场缩小，不把几十张原图同时留在内存里
+            return ImageOps.contain(image.convert("RGB"), (CELL_W, CELL_H), Image.LANCZOS)
     except Exception:
         return None
 

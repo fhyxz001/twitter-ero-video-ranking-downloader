@@ -24,5 +24,13 @@ coverage.xml
 *.tar.gz
 config.json
 nas_downloads/
+history.db*
+xtok_tasks.db*
+logs/
+.thumb_cache/
+.rank_poster_cache/
+tests/
+*.md
 downloads/
 frontend/node_modules/
+static/dist/

@@ -1,0 +1,10 @@
+{
+  "total": 10547,
+  "items": [
+    {"id":"twixive-1900000000000000001","rank":41,"likes":5799,"source_likes":5799,"estimated_likes":null,"site_likes":0,"views":221,"duration_seconds":4550.504,"caption":"Sample A","author":"example_one","page":"https://twixive.net/example"},
+    {"id":"cosxive-1900000000000000001","rank":42,"views":200,"duration_seconds":null},
+    {"id":"x-1900000000000000002-0","rank":43,"views":null,"estimated_likes":3400,"likes":3400,"duration_seconds":0},
+    {"id":"pektino-aB3_9Z","rank":44,"author":null,"caption":null,"page":"https://pektino.com/example"},
+    {"id":"00000000-0000-4000-8000-000000000003","rank":45,"page":"https://x.com/example/status/1900000000000000003"}
+  ]
+}

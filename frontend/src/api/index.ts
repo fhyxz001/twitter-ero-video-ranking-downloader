@@ -1,20 +1,6 @@
-import axios from 'axios'
-import { ElMessage } from 'element-plus'
+import http from './http'
 
-const http = axios.create({
-  timeout: 30000,
-})
-
-http.interceptors.response.use(
-  (response) => response,
-  (error) => {
-    const msg = error?.response?.data?.error || error?.message || '网络错误'
-    ElMessage.error(msg)
-    return Promise.reject(error)
-  }
-)
-
-export default http
+export { errorText, setAccessHandlers } from './http'
 
 // ===== Constants =====
 
@@ -22,22 +8,26 @@ export const ROOT_FOLDER_TOKEN = '__root__'
 
 // ===== Config / Status =====
 
-export type SourceId =
-  | 'pektino'
-  | 'twiidol'
-  | 'twiclip'
-
-export interface SourceInfo {
-  id: SourceId
+export interface SourceOption {
+  id: string
   label: string
-  enabled: boolean
-  ranges: string[]
-  supports_category: boolean
-  supports_sort: string[]
-  range_labels?: Record<string, string>
-  note: string
 }
 
+export interface SourceRange extends SourceOption {
+  group: 'rank' | 'discover'
+  sortable: boolean
+  /** 能否用于定时任务；随机榜为 false */
+  schedulable: boolean
+}
+
+/** 数据源能力。榜单、排序、分类都由服务端给出，界面不写死 */
+export interface SourceInfo extends SourceOption {
+  enabled: boolean
+  note: string
+  ranges: SourceRange[]
+  sorts: SourceOption[]
+  categories: SourceOption[]
+}
 export interface ExtraRule {
   source?: string
   range: string
@@ -61,7 +51,14 @@ export interface AppConfig {
   default_source: string
   enabled_sources: string[]
   extra_rules: ExtraRule[]
-  open_api_key: string
+  /** 服务端只告知是否已设置，不返回明文 */
+  open_api_key_set?: boolean
+  /** 正在用少于 16 位的旧密钥 */
+  open_api_key_weak?: boolean
+  /** 开放下载接口额外允许写入的目录 */
+  open_download_dirs?: string[]
+  /** 是否允许开放下载接口下载内网地址 */
+  open_download_allow_lan?: boolean
 }
 
 export interface SaveConfigPayload {
@@ -77,7 +74,10 @@ export interface SaveConfigPayload {
   default_source?: string
   enabled_sources?: string[]
   extra_rules: ExtraRule[]
-  open_api_key: string
+  /** 缺省表示不修改，空字符串表示关闭开放接口 */
+  open_api_key?: string
+  open_download_dirs?: string[]
+  open_download_allow_lan?: boolean
 }
 
 export interface DownloadProgress {
@@ -102,6 +102,8 @@ export interface StatusResponse {
   next_run_time?: string | null
   logs: string[]
   config: AppConfig
+  /** 配置文件损坏或有无效项时的说明 */
+  config_error?: string | null
 }
 
 export interface ProbeResult {
@@ -120,14 +122,14 @@ export interface CheckProxyResponse {
 }
 
 export const api = {
-  getStatus: () => http.get<StatusResponse>('/status').then((r) => r.data),
-  runNow: () => http.post<{ ok: boolean; message?: string }>('/run-now').then((r) => r.data),
+  getStatus: (silent = false) => http.get<StatusResponse>('/status', { silent }).then((r) => r.data),
+  runNow: () => http.post<{ ok: boolean; started?: boolean; message?: string }>('/run-now').then((r) => r.data),
   saveConfig: (payload: SaveConfigPayload) =>
     http.post<{ ok: boolean; error?: string }>('/save', payload).then((r) => r.data),
-  saveQuickConfig: (payload: { download_root: string }) =>
-    http.post<{ ok: boolean; config?: AppConfig; error?: string }>('/save-quick', payload).then((r) => r.data),
   checkDir: (path: string) =>
-    http.get<{ ok: boolean; error?: string }>('/api/check-dir', { params: { path } }).then((r) => r.data),
+    http
+      .get<{ ok: boolean; error?: string }>('/api/check-dir', { params: { path }, silent: true })
+      .then((r) => r.data),
   checkProxy: (proxy: string, source?: string) =>
     http.post<CheckProxyResponse>('/api/check-proxy', { proxy, source: source || '' }).then((r) => r.data),
   saveWaterfallSettings: (per_page: number) =>
@@ -162,6 +164,9 @@ export interface PosterItem {
   duration?: number | null
   posted_at?: string | null
   comment_count?: number | null
+  media_key?: string | null
+  video_id?: string | null
+  source?: string | null
 }
 
 export type PosterSort =
@@ -202,8 +207,9 @@ export const posterApi = {
         },
       })
       .then((r) => r.data),
-  delete: (folder: string, stems: string[]) =>
-    http.post<{ ok: boolean; deleted: string[] }>('/api/poster/delete', { folder, stems }).then((r) => r.data),
+  /** videos 是带扩展名的文件名；同目录可能有同名不同格式的视频 */
+  delete: (folder: string, videos: string[]) =>
+    http.post<{ ok: boolean; deleted: string[]; kept?: string[] }>('/api/poster/delete', { folder, videos }).then((r) => r.data),
   replaceCover: (folder: string, stem: string, file: File) => {
     const fd = new FormData()
     fd.append('folder', folder)
@@ -216,11 +222,6 @@ export const posterApi = {
 }
 
 // ===== Waterfall =====
-
-export interface CategoryItem {
-  slug: string
-  label: string
-}
 
 export type AuthorRelation = 'follow' | 'block' | null
 
@@ -246,6 +247,8 @@ export interface WaterfallItem {
   deleted_before?: boolean
   ignored?: boolean
   author_relation?: AuthorRelation
+  /** NAS 已有这个视频时非空 */
+  media_key?: string | null
 }
 
 export interface SourceLinksResponse {
@@ -267,13 +270,12 @@ export interface WaterfallResponse {
   source?: string
   sources?: SourceInfo[]
   items: WaterfallItem[]
-  categories?: CategoryItem[]
   config: { per_page: number }
   pagination: { page: number; per_page: number; has_next: boolean }
 }
 
 export const waterfallApi = {
-  sources: () => http.get<SourcesListResponse>('/api/sources').then((r) => r.data),
+  sources: () => http.get<SourcesListResponse>('/api/sources', { silent: true }).then((r) => r.data),
   list: (params: {
     page?: number
     range?: string
@@ -281,6 +283,8 @@ export const waterfallApi = {
     sort?: string
     source?: string
     seed?: string
+    /** 跳过服务端 15 分钟的列表缓存 */
+    refresh?: boolean
   }) =>
     http
       .get<WaterfallResponse>('/api/waterfall', {
@@ -291,7 +295,10 @@ export const waterfallApi = {
           sort: params.sort || undefined,
           source: params.source || undefined,
           seed: params.seed || undefined,
+          refresh: params.refresh || undefined,
         },
+        // 列表自己显示错误和重试
+        silent: true,
       })
       .then((r) => r.data),
   getSource: (url_cd: string, source = 'pektino', clip_id = '') =>
@@ -299,13 +306,6 @@ export const waterfallApi = {
       .get<SourceLinksResponse>('/api/waterfall/source', {
         params: { url_cd, source, clip_id },
       })
-      .then((r) => r.data),
-  download: (items: WaterfallItem[], force = false) =>
-    http
-      .post<{ ok: boolean; success: number; skipped: number; failed: number; error?: string }>(
-        '/api/waterfall/download',
-        { items, force }
-      )
       .then((r) => r.data),
 }
 
@@ -382,24 +382,160 @@ export const authorsApi = {
       .then((r) => r.data),
 }
 
-// ===== Xtok Tasks (Read-only) =====
+// ===== 下载队列 =====
 
-export interface XtokTask {
+/** XTOK_API.md 第 3 节的视频对象；request_id 由服务端生成 */
+export interface VideoObject {
+  source: string
+  video_id: string
+  title: string
+  url: string
+  clip_id?: string | null
+  thumbnail?: string
+  author?: string
+  author_url?: string
+  source_url?: string
+  url_cd?: string
+  duration?: number | null
+  posted_at?: string
+}
+
+export type TaskStatus = 'pending' | 'running' | 'success' | 'failed' | 'canceled'
+
+export interface QueueTask {
   id: string
   title: string
-  status: 'pending' | 'running' | 'success' | 'failed'
+  source: string
+  author: string
+  status: TaskStatus
   error: string
   playable: boolean
+  received: number
+  total: number | null
+  progress: number | null
+  speed: number | null
+  size: number | null
+  created_at: number
+  updated_at: number
+  media_key: string | null
+  cover_url: string | null
+  stream_url: string | null
+  /** 任务来自手机、网页还是定时任务 */
+  origin?: 'app' | 'web' | 'schedule'
 }
 
-export interface XtokTasksResponse {
+export interface QueueResponse {
   ok: boolean
-  enabled: boolean
+  enabled?: boolean
   running: boolean
   error?: string
-  tasks: XtokTask[]
+  tasks: QueueTask[]
+  counts?: Partial<Record<TaskStatus, number>>
 }
 
-export const xtokTasksApi = {
-  list: () => http.get<XtokTasksResponse>('/api/xtok-tasks').then((r) => r.data),
+export interface QueueResult {
+  video_id: string
+  ok: boolean
+  task?: QueueTask | null
+  error?: string | null
+  /** downloaded / deleted / ignored / blocked 可以带 force 再提交一次 */
+  code?: string | null
+}
+
+const taskPath = (id: string) => `/api/admin/xtok/tasks/${encodeURIComponent(id)}`
+
+export const queueApi = {
+  list: () => http.get<QueueResponse>('/api/xtok-tasks', { silent: true }).then((r) => r.data),
+  submit: (items: VideoObject[], force = false) =>
+    http
+      .post<{ ok: boolean; results: QueueResult[]; error?: string }>('/api/admin/queue', { items, force })
+      .then((r) => r.data),
+  cancel: (id: string) => http.post<{ ok: boolean; task?: QueueTask }>(`${taskPath(id)}/cancel`).then((r) => r.data),
+  retry: (id: string) => http.post<{ ok: boolean; task?: QueueTask }>(`${taskPath(id)}/retry`).then((r) => r.data),
+  remove: (id: string) => http.delete<{ ok: boolean }>(taskPath(id)).then((r) => r.data),
+  clear: () => http.post<{ ok: boolean; removed?: number }>('/api/admin/xtok/tasks/clear').then((r) => r.data),
+}
+
+// ===== 手机连接 =====
+
+export interface ServicePort {
+  port: number
+  tls: boolean
+  base_path: string
+}
+
+export interface SmbService {
+  port: number
+  share: string
+  base_path: string
+}
+
+export interface NasServices {
+  webdav: ServicePort | null
+  smb: SmbService | null
+  openlist: ServicePort | null
+}
+
+export interface Pairing {
+  code: string
+  expires_at: number
+  /** 服务端判断不出手机能连的地址时为 null */
+  uri: string | null
+}
+
+export interface PairedDevice {
+  id: string
+  name: string
+  platform: string
+  created_at: number
+  last_seen: number | null
+}
+
+export interface XtokSettings {
+  name: string
+  env_token: boolean
+  services: NasServices
+  concurrency: number
+  pairing: Pairing | null
+  devices: PairedDevice[]
+}
+
+/** 收藏到手机的条目：远程视频给完整对象，NAS 上的文件只给 media_key */
+export type PhoneItem = { item: VideoObject } | { media_key: string }
+
+export type LaterItem = VideoObject & { updated_at: number; media_key?: string | null }
+
+export const phoneApi = {
+  get: (silent = false) =>
+    http.get<{ ok: boolean } & XtokSettings>('/api/admin/xtok', { silent }).then((r) => r.data),
+  save: (payload: Pick<XtokSettings, 'name' | 'services' | 'concurrency'>) =>
+    http.post<{ ok: boolean } & XtokSettings>('/api/admin/xtok', payload).then((r) => r.data),
+  startPairing: () =>
+    http.post<{ ok: boolean; pairing: Pairing }>('/api/admin/xtok/pairing').then((r) => r.data.pairing),
+  stopPairing: () => http.delete<{ ok: boolean }>('/api/admin/xtok/pairing').then((r) => r.data),
+  revoke: (id: string) =>
+    http.delete<{ ok: boolean }>(`/api/admin/xtok/devices/${encodeURIComponent(id)}`).then((r) => r.data),
+
+  later: () => http.get<{ ok: boolean; items: LaterItem[] }>('/api/admin/later', { silent: true }).then((r) => r.data),
+  sendLater: (body: PhoneItem) => http.post<{ ok: boolean }>('/api/admin/later', body).then((r) => r.data),
+  removeLater: (id: string) =>
+    http.delete<{ ok: boolean }>(`/api/admin/later/${encodeURIComponent(id)}`).then((r) => r.data),
+
+  likes: () => http.get<{ ok: boolean; ids: string[] }>('/api/admin/likes', { silent: true }).then((r) => r.data),
+  like: (body: PhoneItem) => http.post<{ ok: boolean }>('/api/admin/likes', body).then((r) => r.data),
+  unlike: (id: string) =>
+    http.delete<{ ok: boolean }>(`/api/admin/likes/${encodeURIComponent(id)}`).then((r) => r.data),
+}
+
+// ===== 后台密码 =====
+
+export const sessionApi = {
+  get: () =>
+    http
+      .get<{ ok: boolean; password_set: boolean; authenticated: boolean }>('/api/admin/session', { silent: true })
+      .then((r) => r.data),
+  login: (password: string) => http.post<{ ok: boolean }>('/api/admin/login', { password }, { silent: true }).then((r) => r.data),
+  logout: () => http.post<{ ok: boolean }>('/api/admin/logout').then((r) => r.data),
+  setPassword: (current: string, next: string) =>
+    http.post<{ ok: boolean }>('/api/admin/password', { current, new: next }, { silent: true }).then((r) => r.data),
 }

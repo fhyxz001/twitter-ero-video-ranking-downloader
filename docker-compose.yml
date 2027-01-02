@@ -9,11 +9,22 @@ services:
     volumes:
       - /vol1/1000/AdultMedia/tw:/data/downloads
       - ./config.json:/app/config.json
+      # 任务、设备、后台密码、同步数据和下载历史，必须保留
       - xtok-state:/data/xtok-state
     environment:
       - TZ=Asia/Shanghai
+      # 可选：旧版 Xtok 用的固定密钥（至少 24 位）。新版 App 在网页后台扫码配对即可，不用设置
       - XTOK_API_TOKEN=${XTOK_API_TOKEN:-}
       - XTOK_TASK_DB=/data/xtok-state/tasks.db
+      # 可选：以指定用户运行（填 NAS 上 id 命令显示的 uid / gid），该用户需要对下载目录有写权限
+      # - PUID=1026
+      # - PGID=100
+      # 可选：没设后台密码又用自定义域名访问，或反向代理改写了 Host 时，填网页的来源地址
+      # - TRUSTED_ORIGINS=https://nas.example.com
+      # 可选：使用反向代理时填它的 IP，登录限流才能区分每台设备
+      # - FORWARDED_ALLOW_IPS=172.17.0.1
+    security_opt:
+      - no-new-privileges:true
 
 volumes:
   xtok-state:

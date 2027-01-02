@@ -1,0 +1,2 @@
+# 仓库里的文本是 CRLF，但 shell 脚本带 CRLF 在 Linux 上无法执行
+*.sh text eol=lf

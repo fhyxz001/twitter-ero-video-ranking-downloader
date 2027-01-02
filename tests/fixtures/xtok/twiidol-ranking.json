@@ -1,0 +1,40 @@
+{
+  "ok": true,
+  "items": [
+    {
+      "mediaKey": "1900000000000000001",
+      "tweetId": "1900000000000000001",
+      "bestVideoUrl": "https://video.twimg.com/amplify_video/1900000000000000001/vid/avc1/1080x1920/sample.mp4?tag=1",
+      "thumbnailUrl": "https://pbs.twimg.com/amplify_video_thumb/1900000000000000001/img/sample.jpg",
+      "createdAt": null,
+      "updatedAt": "2026-12-29T01:00:00.000Z",
+      "count": 175,
+      "userName": "example_one",
+      "userDisplayName": "Example Idol One"
+    },
+    {
+      "mediaKey": "1900000000000000002",
+      "tweetId": "1900000000000000002",
+      "bestVideoUrl": "https://video.twimg.com/amplify_video/1900000000000000002/vid/avc1/720x1280/sample2.mp4?tag=2",
+      "thumbnailUrl": "https://pbs.twimg.com/amplify_video_thumb/1900000000000000002/img/sample2.jpg",
+      "createdAt": "2026-12-21T05:50:03.905Z",
+      "count": 4,
+      "userName": "example_two"
+    },
+    {
+      "mediaKey": "1900000000000000002",
+      "tweetId": "1900000000000000002",
+      "bestVideoUrl": "https://video.twimg.com/amplify_video/1900000000000000002/vid/avc1/720x1280/sample2.mp4?tag=2",
+      "thumbnailUrl": "https://pbs.twimg.com/amplify_video_thumb/1900000000000000002/img/sample2.jpg",
+      "count": 1,
+      "userName": "example_two"
+    },
+    {
+      "tweetId": "1900000000000000099",
+      "bestVideoUrl": "https://ads.invalid/evil.mp4",
+      "thumbnailUrl": "https://pbs.twimg.com/evil.jpg",
+      "userName": "bad_actor"
+    }
+  ],
+  "nextCursor": 30
+}

@@ -1,372 +1,259 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import {
-  authorsApi,
-  historyApi,
-  type AuthorRecord,
-  type HistoryItem,
-} from '@/api'
-import { safeHttpUrl } from '@/utils/format'
+import { authorsApi, errorText, historyApi, type AuthorRecord, type HistoryItem } from '@/api'
+import { useBackLayer } from '@/composables/useBackLayer'
+import { useLibraryStore } from '@/stores/library'
+import { cleanHandle, safeHttpUrl } from '@/utils/format'
 import AppIcon from '@/components/AppIcon.vue'
+import StatePanel from '@/components/common/StatePanel.vue'
+import UnderlineTabs from '@/components/common/UnderlineTabs.vue'
 
-const props = defineProps<{ modelValue: boolean; initialTab: 'follows' | 'history' }>()
-const emit = defineEmits<{
-  (e: 'update:modelValue', v: boolean): void
-  (e: 'changed'): void
-}>()
+type Panel = 'follows' | 'history' | null
+const PAGE_SIZE = 50
 
+const props = defineProps<{ modelValue: Panel }>()
+const emit = defineEmits<{ (e: 'update:modelValue', panel: Panel): void }>()
+
+const library = useLibraryStore()
 const activeTab = ref<'follows' | 'blocks' | 'history'>('follows')
 const follows = ref<AuthorRecord[]>([])
 const blocks = ref<AuthorRecord[]>([])
-const historyItems = ref<HistoryItem[]>([])
-const historyStatus = ref('')
+const authorsReady = ref(false)
 const newHandle = ref('')
-const loading = ref(false)
+const adding = ref(false)
+const busy = ref<Set<string>>(new Set())
 
-async function loadAll() {
-  loading.value = true
+const history = reactive({
+  items: [] as HistoryItem[],
+  status: '',
+  page: 0,
+  total: 0,
+  loading: false,
+  error: '',
+})
+let historySeq = 0
+
+const open = computed(() => props.modelValue !== null)
+const close = () => emit('update:modelValue', null)
+useBackLayer(open, close)
+
+const tabs = computed(() => [
+  { id: 'follows', label: '关注', count: follows.value.length },
+  { id: 'blocks', label: '屏蔽', count: blocks.value.length },
+  { id: 'history', label: '历史', count: history.total },
+])
+const authors = computed(() => (activeTab.value === 'follows' ? follows.value : blocks.value))
+const statusOptions = [
+  { id: '', label: '全部' },
+  { id: 'downloaded', label: '已下载' },
+  { id: 'deleted', label: '已删除' },
+  { id: 'ignored', label: '已忽略' },
+]
+const STATUS: Record<string, { label: string; tone: string }> = {
+  downloaded: { label: '已下载', tone: 'is-ok' },
+  deleted: { label: '已删除', tone: 'is-warn' },
+  ignored: { label: '已忽略', tone: 'is-bad' },
+}
+
+function setAuthors(r: { follows: AuthorRecord[]; blocks: AuthorRecord[] }) {
+  follows.value = r.follows || []
+  blocks.value = r.blocks || []
+  authorsReady.value = true
+}
+
+async function loadAuthors() {
   try {
-    const [a, h] = await Promise.all([
-      authorsApi.list(),
-      historyApi.list({ status: historyStatus.value || undefined, page: 1, page_size: 50 }),
-    ])
-    follows.value = a.follows || []
-    blocks.value = a.blocks || []
-    historyItems.value = h.items || []
+    setAuthors(await authorsApi.list())
   } catch {
-    // handled by interceptor
-  } finally {
-    loading.value = false
+    // 提示已由拦截器给出
   }
 }
 
-async function addAuthor(relation: 'follow' | 'block') {
-  const h = newHandle.value.trim().replace(/^@/, '')
-  if (!h) return
+/** 切换筛选时旧请求可能晚到，用序号丢弃 */
+async function loadHistory(reset = false) {
+  if (history.loading && !reset) return
+  const seq = ++historySeq
+  if (reset) Object.assign(history, { items: [], page: 0 })
+  history.loading = true
+  history.error = ''
   try {
-    const r = await authorsApi.set(h, relation)
-    follows.value = r.follows
-    blocks.value = r.blocks
+    const page = history.page + 1
+    const r = await historyApi.list({ status: history.status || undefined, page, page_size: PAGE_SIZE })
+    if (seq !== historySeq) return
+    const known = new Set(history.items.map((i) => i.id))
+    history.items.push(...(r.items || []).filter((i) => !known.has(i.id)))
+    history.page = page
+    history.total = r.pagination?.total ?? history.items.length
+  } catch (e) {
+    if (seq === historySeq) history.error = errorText(e, '历史记录加载失败')
+  } finally {
+    if (seq === historySeq) history.loading = false
+  }
+}
+
+function setBusy(id: string, on: boolean) {
+  const next = new Set(busy.value)
+  if (on) next.add(id)
+  else next.delete(id)
+  busy.value = next
+}
+
+async function addAuthor() {
+  const handle = cleanHandle(newHandle.value)
+  if (!handle || adding.value) return
+  const relation = activeTab.value === 'follows' ? 'follow' : 'block'
+  adding.value = true
+  try {
+    setAuthors(await authorsApi.set(handle, relation))
     newHandle.value = ''
-    emit('changed')
-    ElMessage.success(relation === 'follow' ? `已关注 @${h}` : `已屏蔽 @${h}`)
+    library.notify({ type: 'author', handle, relation })
+    ElMessage.success(relation === 'follow' ? `已关注 @${handle}` : `已屏蔽 @${handle}`)
   } catch {
-    // handled
+    // 提示已由拦截器给出
+  } finally {
+    adding.value = false
   }
 }
 
 async function removeAuthor(handle: string) {
+  if (busy.value.has(handle)) return
+  setBusy(handle, true)
   try {
-    const r = await authorsApi.set(handle, 'none')
-    follows.value = r.follows
-    blocks.value = r.blocks
-    emit('changed')
+    setAuthors(await authorsApi.set(handle, 'none'))
+    library.notify({ type: 'author', handle, relation: null })
   } catch {
-    // handled
+    // 提示已由拦截器给出
+  } finally {
+    setBusy(handle, false)
   }
 }
 
 async function removeHistory(id: string) {
+  if (busy.value.has(id)) return
+  setBusy(id, true)
   try {
     await historyApi.remove(id)
-    historyItems.value = historyItems.value.filter((i) => i.id !== id)
-    emit('changed')
-    ElMessage.success('已移除记录（可再次下载）')
+    history.items = history.items.filter((i) => i.id !== id)
+    history.total = Math.max(0, history.total - 1)
+    library.notify({ type: 'history', id })
+    ElMessage.success('已移除记录，可以重新下载')
   } catch {
-    // handled
+    // 提示已由拦截器给出
+  } finally {
+    setBusy(id, false)
   }
-}
-
-function statusLabel(s: string) {
-  if (s === 'downloaded') return '已下载'
-  if (s === 'deleted') return '已删除'
-  if (s === 'ignored') return '已忽略'
-  return s
 }
 
 watch(
   () => props.modelValue,
-  (open) => {
-    if (open) {
-      activeTab.value = props.initialTab
-      loadAll()
-    }
+  (panel) => {
+    if (!panel) return
+    activeTab.value = panel
+    newHandle.value = ''
+    loadAuthors()
+    loadHistory(true)
   }
 )
-
-watch(historyStatus, () => {
-  if (props.modelValue) loadAll()
-})
+watch(() => history.status, () => open.value && loadHistory(true))
 </script>
 
 <template>
   <el-dialog
-    :model-value="modelValue"
-    title="关注 · 屏蔽 · 下载历史"
-    width="min(700px, 94vw)"
+    :model-value="open"
+    title="关注与历史"
+    width="min(680px, 94vw)"
     align-center
-    @update:model-value="(v: boolean) => emit('update:modelValue', v)"
+    @update:model-value="(v: boolean) => !v && close()"
   >
-    <div class="mgr-tabs">
-      <button type="button" class="mtab" :class="{ 'is-active': activeTab === 'follows' }" @click="activeTab = 'follows'">
-        关注 {{ follows.length }}
-      </button>
-      <button type="button" class="mtab" :class="{ 'is-active': activeTab === 'blocks' }" @click="activeTab = 'blocks'">
-        屏蔽 {{ blocks.length }}
-      </button>
-      <button type="button" class="mtab" :class="{ 'is-active': activeTab === 'history' }" @click="activeTab = 'history'">
-        历史 {{ historyItems.length }}
-      </button>
-    </div>
+    <UnderlineTabs v-model="activeTab" class="tabs" size="md" :items="tabs" label="关注与历史" />
 
-    <div v-loading="loading" class="mgr-body">
-      <!-- Follows / Blocks -->
-      <template v-if="activeTab === 'follows' || activeTab === 'blocks'">
-        <div class="add-row">
-          <el-input
-            v-model="newHandle"
-            placeholder="输入 X 作者 handle，如 alice_dev"
-            @keyup.enter="addAuthor(activeTab === 'follows' ? 'follow' : 'block')"
-          />
-          <el-button type="primary" @click="addAuthor(activeTab === 'follows' ? 'follow' : 'block')">
-            {{ activeTab === 'follows' ? '添加关注' : '添加屏蔽' }}
+    <div class="body">
+      <template v-if="activeTab !== 'history'">
+        <form class="add-row" @submit.prevent="addAuthor">
+          <el-input v-model="newHandle" maxlength="40" placeholder="输入 X 作者账号，如 alice_dev" aria-label="作者账号" />
+          <el-button type="primary" native-type="submit" :loading="adding" :disabled="!newHandle.trim()">
+            {{ activeTab === 'follows' ? '关注' : '屏蔽' }}
           </el-button>
-        </div>
-
-        <div v-if="(activeTab === 'follows' ? follows : blocks).length === 0" class="mgr-empty">
-          暂无{{ activeTab === 'follows' ? '关注' : '屏蔽' }}作者
-        </div>
-        <div v-else class="mgr-list">
-          <div
-            v-for="a in (activeTab === 'follows' ? follows : blocks)"
-            :key="a.handle"
-            class="mgr-item"
-          >
-            <a
-              :href="`https://x.com/${a.display_handle || a.handle}`"
-              target="_blank"
-              rel="noopener noreferrer"
-              class="mgr-handle"
-            >@{{ a.display_handle || a.handle }}</a>
-            <span class="mgr-time text-monospace">{{ a.created_at }}</span>
-            <el-button size="small" @click="removeAuthor(a.handle)">移除</el-button>
-          </div>
-        </div>
+        </form>
+        <div v-if="!authorsReady" class="ghosts"><div v-for="n in 4" :key="n" class="dy-skeleton" /></div>
+        <StatePanel
+          v-else-if="!authors.length"
+          :icon="activeTab === 'follows' ? 'following' : 'ban'"
+          :title="activeTab === 'follows' ? '还没有关注作者' : '没有屏蔽作者'"
+          :text="activeTab === 'follows' ? '刷片时点头像上的加号就能关注' : '被屏蔽作者的视频不会出现在远程视频里'"
+        />
+        <TransitionGroup v-else tag="ul" name="list">
+          <li v-for="a in authors" :key="a.handle" class="row">
+            <span class="avatar" aria-hidden="true">{{ (a.display_handle || a.handle)[0]?.toUpperCase() }}</span>
+            <a :href="`https://x.com/${encodeURIComponent(a.display_handle || a.handle)}`" target="_blank" rel="noopener noreferrer" class="handle">
+              @{{ a.display_handle || a.handle }}
+            </a>
+            <span class="when">{{ a.created_at }}</span>
+            <el-button size="small" :loading="busy.has(a.handle)" @click="removeAuthor(a.handle)">
+              {{ activeTab === 'follows' ? '取消关注' : '解除' }}
+            </el-button>
+          </li>
+        </TransitionGroup>
       </template>
 
-      <!-- History -->
       <template v-else>
-        <div class="hist-filters">
-          <button
-            v-for="opt in [
-              { v: '', l: '全部' },
-              { v: 'downloaded', l: '已下载' },
-              { v: 'deleted', l: '已删除' },
-              { v: 'ignored', l: '已忽略' },
-            ]"
-            :key="opt.v"
-            type="button"
-            class="hchip"
-            :class="{ 'is-active': historyStatus === opt.v }"
-            @click="historyStatus = opt.v"
-          >{{ opt.l }}</button>
+        <div class="filters" role="group" aria-label="历史状态">
+          <button v-for="opt in statusOptions" :key="opt.id" type="button" class="chip" :aria-pressed="history.status === opt.id" @click="history.status = opt.id">
+            {{ opt.label }}
+          </button>
         </div>
-
-        <div v-if="historyItems.length === 0" class="mgr-empty">暂无历史记录</div>
-        <div v-else class="mgr-list">
-          <div v-for="h in historyItems" :key="h.id" class="mgr-item">
-            <span class="hbadge" :class="`is-${h.status}`">{{ statusLabel(h.status) }}</span>
-            <div class="hmain">
-              <div class="htitle" :title="h.title || h.id">{{ h.title || h.id }}</div>
-              <div class="hmeta text-monospace">
-                #{{ h.id }}
-                <template v-if="h.tweet_account"> · @{{ h.tweet_account }}</template>
-                · {{ h.updated_at }}
+        <div v-if="history.loading && !history.items.length" class="ghosts"><div v-for="n in 5" :key="n" class="dy-skeleton" /></div>
+        <StatePanel v-else-if="history.error && !history.items.length" icon="alert-circle" title="加载失败" :text="history.error" error>
+          <el-button @click="loadHistory(true)">重试</el-button>
+        </StatePanel>
+        <StatePanel v-else-if="!history.items.length" icon="history" title="还没有记录" />
+        <template v-else>
+          <TransitionGroup tag="ul" name="list">
+            <li v-for="h in history.items" :key="h.id" class="row">
+              <span class="badge" :class="STATUS[h.status]?.tone">{{ STATUS[h.status]?.label || h.status }}</span>
+              <div class="info">
+                <div class="title" :title="h.title || h.id">{{ h.title || h.id }}</div>
+                <div class="sub">{{ [h.tweet_account && `@${cleanHandle(h.tweet_account)}`, h.updated_at].filter(Boolean).join(' · ') }}</div>
               </div>
-            </div>
-            <a
-              v-if="safeHttpUrl(h.tweet_url)"
-              :href="safeHttpUrl(h.tweet_url)!"
-              target="_blank"
-              rel="noopener noreferrer"
-              class="icon-link"
-              title="原帖"
-            >
-              <AppIcon name="external" :size="13" />
-            </a>
-            <el-button size="small" @click="removeHistory(h.id)">允许重下</el-button>
+              <a v-if="safeHttpUrl(h.tweet_url)" :href="safeHttpUrl(h.tweet_url)!" target="_blank" rel="noopener noreferrer" class="icon-btn" title="打开原帖" aria-label="打开原帖">
+                <AppIcon name="external" :size="16" />
+              </a>
+              <el-button size="small" :loading="busy.has(h.id)" @click="removeHistory(h.id)">
+                {{ h.status === 'ignored' ? '恢复显示' : '允许重下' }}
+              </el-button>
+            </li>
+          </TransitionGroup>
+          <div v-if="history.items.length < history.total" class="more">
+            <el-button :loading="history.loading" @click="loadHistory()">{{ history.error ? '重试' : '加载更多' }}</el-button>
           </div>
-        </div>
+        </template>
       </template>
     </div>
   </el-dialog>
 </template>
 
 <style scoped>
-.mgr-tabs {
-  display: flex;
-  gap: 20px;
-  border-bottom: 1px solid var(--dy-line);
-  margin-bottom: 14px;
-}
-.mtab {
-  position: relative;
-  border: none;
-  background: transparent;
-  padding: 6px 0 10px;
-  color: var(--dy-text-2);
-  font-family: inherit;
-  font-size: 16px;
-  font-weight: 500;
-  cursor: pointer;
-}
-.mtab.is-active {
-  color: #fff;
-  font-weight: 600;
-}
-.mtab.is-active::after {
-  content: '';
-  position: absolute;
-  left: 50%;
-  transform: translateX(-50%);
-  width: 26px;
-  border-radius: 2px;
-  bottom: -1px;
-  height: 3px;
-  background: var(--dy-red);
-}
-
-.mgr-body {
-  min-height: 200px;
-  max-height: 58vh;
-  overflow-y: auto;
-}
-
-.add-row {
-  display: flex;
-  gap: 8px;
-  margin-bottom: 12px;
-}
-
-.hist-filters {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-bottom: 12px;
-}
-.hchip {
-  height: 30px;
-  padding: 0 10px;
-  border-radius: 6px;
-  border: 1px solid var(--dy-line);
-  background: transparent;
-  color: var(--dy-text-2);
-  font-family: inherit;
-  font-size: 12px;
-  cursor: pointer;
-}
-.hchip.is-active {
-  background: white;
-  color: var(--dy-bg);
-}
-
-.mgr-empty {
-  padding: 40px 0;
-  text-align: center;
-  color: var(--dy-text-3);
-  font-size: 13px;
-}
-
-.mgr-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.mgr-item {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 10px 12px;
-  border-radius: 10px;
-  background: rgba(255, 255, 255, 0.04);
-  transition: background-color 0.15s ease;
-}
-.mgr-item:hover {
-  background: rgba(255, 255, 255, 0.07);
-}
-.mgr-handle {
-  overflow-wrap: anywhere;
-  color: #fff;
-  font-weight: 500;
-  text-decoration: none;
-  flex: 1;
-}
-.mgr-handle:hover {
-  text-decoration: underline;
-}
-.mgr-time {
-  font-size: 11px;
-  color: var(--dy-text-3);
-}
-
-.hbadge {
-  flex-shrink: 0;
-  font-size: 11px;
-  font-weight: 600;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.08);
-  color: var(--dy-text-2);
-}
-.hbadge.is-downloaded {
-  background: rgba(0, 196, 140, 0.14);
-  color: var(--dy-green);
-}
-.hbadge.is-deleted {
-  background: rgba(255, 171, 0, 0.14);
-  color: var(--dy-amber);
-}
-.hbadge.is-ignored {
-  background: rgba(254, 44, 85, 0.14);
-  color: var(--dy-red);
-}
-.hmain {
-  flex: 1;
-  min-width: 0;
-}
-.htitle {
-  font-size: 13px;
-  color: var(--dy-text-1);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.hmeta {
-  font-size: 11px;
-  color: var(--dy-text-3);
-}
-.icon-link {
-  color: var(--dy-text-2);
-  display: inline-flex;
-}
-.icon-link:hover {
-  color: #fff;
-}
-
-@media (max-width: 560px) {
-  .hchip { padding-inline: 7px; }
-  .mgr-item {
-    flex-wrap: wrap;
-    gap: 8px;
-  }
-  .mgr-time {
-    display: none;
-  }
-  .hmeta {
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
+.tabs { margin: -6px 0 14px; border-bottom: 1px solid var(--dy-line); }
+.body { height: min(56vh, 520px); margin-right: -12px; padding-right: 12px; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; }
+.add-row { display: flex; gap: 8px; margin-bottom: 12px; }
+.filters { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.ghosts { display: grid; gap: 10px; }
+.ghosts div { height: 54px; border-radius: 12px; }
+ul { position: relative; margin: 0; padding: 0; list-style: none; }
+.row { display: flex; align-items: center; gap: 12px; padding: 9px 10px; border-radius: 12px; transition: background-color .18s; }
+.row:hover { background: var(--dy-fill-subtle); }
+.avatar { display: grid; place-items: center; flex-shrink: 0; width: 36px; height: 36px; border-radius: 50%; background: linear-gradient(140deg, #3b3b44, #1e1e23); font-weight: 700; }
+.handle { flex: 1; min-width: 0; overflow: hidden; color: #fff; font-weight: 600; text-decoration: none; text-overflow: ellipsis; }
+.handle:hover { text-decoration: underline; }
+.when { font-size: 12px; color: var(--dy-text-3); font-variant-numeric: tabular-nums; }
+.info { flex: 1; min-width: 0; }
+.title { overflow: hidden; font-size: 14px; color: #fff; text-overflow: ellipsis; white-space: nowrap; }
+.sub { overflow: hidden; font-size: 12px; color: var(--dy-text-3); text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.more { display: flex; justify-content: center; padding: 14px 0 6px; }
+@media (max-width: 640px) {
+  .body { height: 62dvh; }
+  .when { display: none; }
+  .row { gap: 10px; padding-inline: 4px; }
 }
 </style>

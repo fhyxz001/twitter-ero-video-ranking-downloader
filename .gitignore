@@ -16,8 +16,12 @@ dist/
 config.json
 config.json.nas.bak
 
+# 部署时的环境变量（可能含密钥）
+.env
+
 # Local debug downloads (start-debug.bat)
 downloads/
+nas_downloads/
 
 # Runtime caches
 .thumb_cache/
@@ -25,6 +29,10 @@ downloads/
 history.db
 history.db-wal
 history.db-shm
+xtok_tasks.db
+xtok_tasks.db-wal
+xtok_tasks.db-shm
+config.json.broken-*
 
 # Local IDE
 .vscode/

@@ -1,257 +1,92 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
-import { ElMessage } from 'element-plus'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useStatusStore } from '@/stores/status'
+import { copyText } from '@/utils/clipboard'
 import AppIcon from '@/components/AppIcon.vue'
 
-interface ParsedLog {
-  id: number
-  text: string
-  level: 'error' | 'warn' | 'success' | 'info'
-}
+type Level = 'error' | 'warn' | 'success' | 'info'
 
 const statusStore = useStatusStore()
 const collapsed = ref(false)
 const logEl = ref<HTMLDivElement | null>(null)
+/** 用户往上翻看旧日志时，不再强行拉回底部 */
+const following = ref(true)
 
-const logsList = computed<ParsedLog[]>(() => {
-  const raw = statusStore.logs || []
-  return raw.map((line, index) => {
-    let level: ParsedLog['level'] = 'info'
-    if (/(失败(?!\s*0(?:\D|$))|错误|异常|error|failed|traceback)/i.test(line)) {
-      level = 'error'
-    } else if (/(任务完成|本轮任务完成|启动完成|已保存|已替换|已删除|下载完成|正常)/.test(line)) {
-      level = 'success'
-    } else if (/(跳过(?!\s*0(?:\D|$))|警告|warning|warn|取消)/.test(line)) {
-      level = 'warn'
-    } else if (/(完成|成功|已下载)/.test(line)) {
-      level = 'success'
-    }
-    return { id: index, text: line, level }
-  })
-})
-
-const errCount = computed(() => logsList.value.filter((l) => l.level === 'error').length)
-const warnCount = computed(() => logsList.value.filter((l) => l.level === 'warn').length)
-const logsText = computed(() => (statusStore.logs || []).join('\n'))
-const isRunning = computed(() => statusStore.runtimeState.is_running)
-
-watch(logsText, async () => {
-  await nextTick()
-  if (logEl.value) {
-    logEl.value.scrollTop = logEl.value.scrollHeight
-  }
-})
-
-async function copyLogs() {
-  if (!logsText.value) {
-    ElMessage.info('暂无日志')
-    return
-  }
-  try {
-    await navigator.clipboard.writeText(logsText.value)
-    ElMessage.success('已复制')
-  } catch {
-    const ta = document.createElement('textarea')
-    ta.value = logsText.value
-    document.body.appendChild(ta)
-    ta.select()
-    document.execCommand('copy')
-    document.body.removeChild(ta)
-    ElMessage.success('已复制')
-  }
+function levelOf(line: string): Level {
+  if (/(失败(?!\s*0(?:\D|$))|错误|异常|error|failed|traceback)/i.test(line)) return 'error'
+  if (/(任务完成|本轮任务完成|启动完成|已保存|已替换|已删除|下载完成|正常)/.test(line)) return 'success'
+  if (/(跳过(?!\s*0(?:\D|$))|警告|warning|warn|取消)/.test(line)) return 'warn'
+  return /(完成|成功|已下载)/.test(line) ? 'success' : 'info'
 }
+
+const entries = computed(() => statusStore.logs.map((text) => ({ text, level: levelOf(text) })))
+const errCount = computed(() => entries.value.filter((l) => l.level === 'error').length)
+const warnCount = computed(() => entries.value.filter((l) => l.level === 'warn').length)
+
+function onScroll() {
+  const el = logEl.value
+  if (el) following.value = el.scrollHeight - el.scrollTop - el.clientHeight < 32
+}
+
+async function toBottom() {
+  await nextTick()
+  const el = logEl.value
+  if (el) el.scrollTop = el.scrollHeight
+}
+
+watch(() => statusStore.logs, () => following.value && toBottom())
+watch(collapsed, (value) => !value && toBottom())
+onMounted(toBottom)
 </script>
 
 <template>
-  <section class="log-panel-card" :class="{ 'is-collapsed': collapsed }">
-    <header class="log-header" @click="collapsed = !collapsed">
-      <div class="log-title-row">
-        <AppIcon name="terminal" :size="14" class="log-icon" />
-        <span class="log-title">日志</span>
-        <span class="status-dot" :class="{ 'is-running': isRunning }" />
-        <span class="log-count text-monospace">{{ logsList.length }}</span>
-        <span v-if="warnCount > 0" class="level-dot is-warn" :title="`${warnCount} 条警告/跳过`">
-          <i />{{ warnCount }}
-        </span>
-        <span v-if="errCount > 0" class="level-dot is-err" :title="`${errCount} 条错误/失败`">
-          <i />{{ errCount }}
-        </span>
-      </div>
-      <div class="log-actions" @click.stop>
-        <button type="button" class="icon-btn" title="复制日志" aria-label="复制日志" @click="copyLogs">
-          <AppIcon name="copy" :size="14" />
-        </button>
-        <button
-          type="button"
-          class="icon-btn"
-          :title="collapsed ? '展开' : '收起'"
-          :aria-label="collapsed ? '展开日志' : '收起日志'"
-          @click="collapsed = !collapsed"
-        >
-          <AppIcon :name="collapsed ? 'chevron-down' : 'chevron-up'" :size="14" />
-        </button>
-      </div>
+  <section class="log" aria-label="日志">
+    <header>
+      <AppIcon name="terminal" :size="17" />
+      <h2>日志</h2>
+      <span class="badge">{{ entries.length }}</span>
+      <span v-if="warnCount" class="badge is-warn">跳过 {{ warnCount }}</span>
+      <span v-if="errCount" class="badge is-bad">失败 {{ errCount }}</span>
+      <span class="gap" />
+      <button type="button" class="icon-btn" title="复制日志" aria-label="复制日志" :disabled="!entries.length" @click="copyText(statusStore.logs.join('\n'))">
+        <AppIcon name="copy" :size="16" />
+      </button>
+      <button type="button" class="icon-btn" :aria-label="collapsed ? '展开日志' : '收起日志'" :aria-expanded="!collapsed" @click="collapsed = !collapsed">
+        <AppIcon class="arrow" name="chevron-up" :size="17" />
+      </button>
     </header>
 
-    <div v-show="!collapsed" ref="logEl" class="log-body text-monospace">
-      <div v-if="logsList.length === 0" class="log-empty">暂无日志</div>
-      <div
-        v-for="entry in logsList"
-        :key="entry.id"
-        class="log-line"
-        :class="`is-${entry.level}`"
-      >
-        <span class="log-ln">{{ entry.id + 1 }}</span>
-        <span class="log-text">{{ entry.text }}</span>
+    <div class="dy-collapse" :class="{ 'is-open': !collapsed }">
+      <div class="wrap">
+        <div ref="logEl" class="lines text-monospace" tabindex="0" role="log" aria-label="日志内容" @scroll.passive="onScroll">
+          <p v-if="!entries.length" class="empty">暂无日志</p>
+          <p v-for="(entry, index) in entries" :key="index" :class="`is-${entry.level}`">{{ entry.text }}</p>
+        </div>
+        <Transition name="fade">
+          <button v-if="!following" type="button" class="latest" @click="toBottom"><AppIcon name="chevron-down" :size="14" />最新</button>
+        </Transition>
       </div>
     </div>
   </section>
 </template>
 
 <style scoped>
-.log-panel-card {
-  width: 100%;
-  height: 100%;
-  display: flex;
-  flex-direction: column;
-  background: var(--dy-surface);
-  border-radius: 12px;
-  overflow: hidden;
-}
-.log-panel-card.is-collapsed {
-  height: auto;
-}
-
-.log-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 10px 14px;
-  border-bottom: 1px solid var(--dy-line);
-  cursor: pointer;
-  user-select: none;
-  flex-shrink: 0;
-}
-.log-panel-card.is-collapsed .log-header {
-  border-bottom: none;
-}
-
-.log-title-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.log-icon {
-  color: var(--dy-text-2);
-}
-.log-title {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--dy-text-1);
-}
-.log-count {
-  font-size: 11.5px;
-  color: var(--dy-text-3);
-}
-
-.level-dot {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-}
-.level-dot i {
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-}
-.level-dot.is-warn {
-  color: var(--dy-amber);
-}
-.level-dot.is-warn i {
-  background: var(--dy-amber);
-}
-.level-dot.is-err {
-  color: var(--dy-red);
-}
-.level-dot.is-err i {
-  background: var(--dy-red);
-}
-
-.log-actions {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.icon-btn {
-  width: 28px;
-  height: 28px;
-  border: none;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--dy-text-2);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-}
-.icon-btn:hover {
-  background: rgba(255, 255, 255, 0.08);
-  color: #fff;
-}
-
-.log-body {
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
-  background: var(--dy-terminal);
-  padding: 8px 0;
-  font-size: 12.5px;
-  line-height: 1.62;
-}
-
-.log-empty {
-  height: 100%;
-  min-height: 72px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--dy-text-3);
-  font-size: 12.5px;
-}
-
-.log-line {
-  display: flex;
-  gap: 12px;
-  padding: 1px 14px;
-}
-.log-line:hover {
-  background: rgba(255, 255, 255, 0.03);
-}
-.log-ln {
-  flex-shrink: 0;
-  width: 26px;
-  text-align: right;
-  color: rgba(255, 255, 255, 0.22);
-  user-select: none;
-}
-.log-text {
-  white-space: pre-wrap;
-  word-break: break-all;
-  color: rgba(255, 255, 255, 0.78);
-}
-.log-line.is-error .log-text {
-  color: #fe2c55;
-}
-.log-line.is-warn .log-text {
-  color: #ffab00;
-}
-.log-line.is-success .log-text {
-  color: #00c48c;
+.log { border-radius: var(--dy-radius-lg); background: var(--dy-surface); overflow: hidden; }
+header { display: flex; align-items: center; gap: 9px; height: 52px; padding: 0 14px 0 22px; color: var(--dy-text-2); }
+h2 { margin: 0; font-size: 15px; font-weight: 600; color: #fff; }
+.gap { flex: 1; }
+.arrow { transition: transform .34s var(--dy-ease); }
+[aria-expanded='false'] .arrow { transform: rotate(180deg); }
+.wrap { position: relative; }
+.lines { height: 320px; padding: 12px 22px; overflow: auto; overscroll-behavior: contain; background: #0b0b0d; font-size: 12.5px; line-height: 1.75; }
+.lines p { margin: 0; color: rgba(255, 255, 255, .74); white-space: pre-wrap; overflow-wrap: anywhere; }
+.lines .is-error { color: var(--dy-red-ink); }
+.lines .is-warn { color: var(--dy-gold); }
+.lines .is-success { color: #7ef6f1; }
+.lines .empty { padding-top: 120px; text-align: center; color: var(--dy-text-3); font-family: inherit; }
+.latest { position: absolute; right: 18px; bottom: 14px; display: inline-flex; align-items: center; gap: 4px; height: 32px; padding: 0 12px; border: 0; border-radius: 16px; background: var(--dy-surface-high); color: #fff; font-family: inherit; font-size: 12px; font-weight: 600; cursor: pointer; box-shadow: 0 6px 20px rgba(0, 0, 0, .5); }
+@media (max-width: 640px) {
+  header { padding: 0 6px 0 14px; }
+  .lines { height: 280px; padding: 10px 14px; font-size: 12px; }
 }
 </style>

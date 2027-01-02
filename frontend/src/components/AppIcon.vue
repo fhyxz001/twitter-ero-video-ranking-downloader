@@ -24,6 +24,7 @@ export type IconName =
   | 'settings'
   | 'download'
   | 'eye'
+  | 'eye-off'
   | 'heart'
   | 'heart-outline'
   | 'search'
@@ -31,8 +32,6 @@ export type IconName =
   | 'code'
   | 'camera'
   | 'ban'
-  | 'user-plus'
-  | 'user-check'
   | 'message'
   | 'history'
   | 'maximize'
@@ -59,6 +58,15 @@ export type IconName =
   | 'hash'
   | 'calendar'
   | 'sparkle'
+  | 'phone'
+  | 'send-phone'
+  | 'pause'
+  | 'lock'
+  | 'pip'
+  | 'minimize'
+  | 'qr'
+  | 'logout'
+  | 'skip-next'
 
 withDefaults(
   defineProps<{
@@ -201,6 +209,10 @@ withDefaults(
       <path d="M12 2.8v11.7M7.5 10.4l4.5 4.5 4.5-4.5M3 14.5v2.7q0 3.3 3.3 3.3h11.4q3.3 0 3.3-3.3v-2.7" :stroke-width="filled ? 2.7 : strokeWidth" />
     </template>
 
+    <template v-else-if="name === 'eye-off'">
+      <path d="M9.9 5.2A9.6 9.6 0 0 1 12 5c6.5 0 10 7 10 7a17 17 0 0 1-3 3.8M6.3 6.6A16.6 16.6 0 0 0 2 12s3.5 7 10 7a9.7 9.7 0 0 0 5-1.4M10 10a3 3 0 0 0 4.1 4.2M3 3l18 18" />
+    </template>
+
     <template v-else-if="name === 'eye'">
       <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z" />
       <circle cx="12" cy="12" r="3" />
@@ -239,19 +251,6 @@ withDefaults(
     <template v-else-if="name === 'ban'">
       <circle cx="12" cy="12" r="9" />
       <line x1="5.7" y1="5.7" x2="18.3" y2="18.3" />
-    </template>
-
-    <template v-else-if="name === 'user-plus'">
-      <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
-      <circle cx="9" cy="7" r="4" />
-      <line x1="19" y1="8" x2="19" y2="14" />
-      <line x1="22" y1="11" x2="16" y2="11" />
-    </template>
-
-    <template v-else-if="name === 'user-check'">
-      <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
-      <circle cx="9" cy="7" r="4" />
-      <polyline points="16 11 18 13 22 9" />
     </template>
 
     <template v-else-if="name === 'message'">
@@ -403,6 +402,51 @@ withDefaults(
 
     <template v-else-if="name === 'sparkle'">
       <path d="M12 3l1.9 5.8L20 10.7l-5.8 1.9L12 18.5l-2.2-5.9L4 10.7l5.8-1.9z" />
+    </template>
+
+    <template v-else-if="name === 'phone'">
+      <rect x="6" y="2" width="12" height="20" rx="3.2" :fill="filled ? 'currentColor' : 'none'" />
+      <path d="M10.6 18.4h2.8" :stroke="filled ? 'var(--dy-bg)' : 'currentColor'" />
+    </template>
+
+    <template v-else-if="name === 'send-phone'">
+      <path d="M17 10.4V5.2Q17 2 13.8 2H7.2Q4 2 4 5.2v13.6Q4 22 7.2 22h6.6q3.2 0 3.2-3.2v-1.4M9.2 18.4h2.6" />
+      <path d="M9.5 13.9H21m-3.1-3.3 3.3 3.3-3.3 3.3" />
+    </template>
+
+    <template v-else-if="name === 'pause'">
+      <rect x="5.5" y="4" width="4.6" height="16" rx="1.4" fill="currentColor" stroke="none" />
+      <rect x="13.9" y="4" width="4.6" height="16" rx="1.4" fill="currentColor" stroke="none" />
+    </template>
+
+    <template v-else-if="name === 'lock'">
+      <rect x="4" y="10.5" width="16" height="11" rx="3" />
+      <path d="M7.8 10.5V7.2a4.2 4.2 0 0 1 8.4 0v3.3M12 15v2.4" />
+    </template>
+
+    <template v-else-if="name === 'pip'">
+      <path d="M21 10.5V7q0-3-3-3H6Q3 4 3 7v9q0 3 3 3h4" />
+      <rect x="12.5" y="13" width="9" height="7" rx="1.8" fill="currentColor" stroke="none" />
+    </template>
+
+    <template v-else-if="name === 'minimize'">
+      <path d="M9 3v4q0 2-2 2H3m18 0h-4q-2 0-2-2V3m0 18v-4q0-2 2-2h4M3 15h4q2 0 2 2v4" />
+    </template>
+
+    <template v-else-if="name === 'qr'">
+      <rect x="3" y="3" width="7" height="7" rx="1.6" />
+      <rect x="14" y="3" width="7" height="7" rx="1.6" />
+      <rect x="3" y="14" width="7" height="7" rx="1.6" />
+      <path d="M14 14h3v3m4-3v.01M14 21v-.01M17.5 21H21v-3.5" />
+    </template>
+
+    <template v-else-if="name === 'logout'">
+      <path d="M14 4H7Q4 4 4 7v10q0 3 3 3h7M10 12h11m-3.5-3.5L21 12l-3.5 3.5" />
+    </template>
+
+    <template v-else-if="name === 'skip-next'">
+      <path d="M4.5 5.6c0-1.6 1.5-2.3 2.8-1.4l8.9 6.2c1.1.8 1.1 2.4 0 3.2l-8.9 6.2c-1.3.9-2.8.2-2.8-1.4Z" fill="currentColor" stroke="none" />
+      <path d="M20 4.5v15" stroke-width="2.4" />
     </template>
   </svg>
 </template>

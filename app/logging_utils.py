@@ -5,12 +5,12 @@ from logging.handlers import RotatingFileHandler
 from threading import Lock
 from typing import List
 
-from app.paths import APP_DIR
+from app.paths import CACHE_DIR
 
 log_lock = Lock()
 log_lines: List[str] = []
 
-LOG_DIR = APP_DIR / "logs"
+LOG_DIR = CACHE_DIR / "logs"
 LOG_FILE = LOG_DIR / "app.log"
 
 _logger = logging.getLogger("ero_downloader")
@@ -36,6 +36,8 @@ _setup_file_handler()
 
 def append_log(message: str) -> None:
     timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    # 标题等外部文本可能带换行，避免伪造出多条日志
+    message = " ".join(str(message).splitlines())
     with log_lock:
         log_lines.append(f"[{timestamp}] {message}")
         if len(log_lines) > 300:

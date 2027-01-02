@@ -2,705 +2,450 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import {
-  ROOT_FOLDER_TOKEN,
-  posterApi,
-  type PosterFolder,
-  type PosterItem,
-  type PosterSort,
-} from '@/api'
+import type { AxiosError } from 'axios'
+import { ROOT_FOLDER_TOKEN, errorText, posterApi, type PosterFolder, type PosterItem, type PosterSort } from '@/api'
+import { useIsPhone } from '@/composables/useMediaQuery'
+import { useSelection } from '@/composables/useSelection'
+import { useLibraryStore } from '@/stores/library'
+import { usePhoneStore } from '@/stores/phone'
+import { useQueueStore } from '@/stores/queue'
 import { useSearchStore } from '@/stores/search'
-import PosterCard from '@/components/PosterCard.vue'
-import VideoPreviewDialog from '@/components/VideoPreviewDialog.vue'
-import ReplaceCoverDialog from '@/components/ReplaceCoverDialog.vue'
-import FeedPlayerOverlay, { type FeedSlideItem } from '@/components/FeedPlayerOverlay.vue'
+import { cleanHandle } from '@/utils/format'
+import { posterPhoneRef } from '@/utils/media'
+import { prefersReducedMotion } from '@/utils/motion'
+import { readPref, writePref } from '@/utils/storage'
 import AppIcon from '@/components/AppIcon.vue'
+import PosterCard from '@/components/PosterCard.vue'
+import ReplaceCoverDialog from '@/components/ReplaceCoverDialog.vue'
+import StatePanel from '@/components/common/StatePanel.vue'
+import UnderlineTabs from '@/components/common/UnderlineTabs.vue'
+import FeedPlayerOverlay from '@/components/player/FeedPlayerOverlay.vue'
+import type { FeedItem } from '@/components/player/types'
+
+const ALL = '__all__'
+const PAGE_SIZES = [10, 20, 30, 50]
+const SORTS: { value: PosterSort; label: string }[] = [
+  { value: 'time_desc', label: '最近添加' },
+  { value: 'time_asc', label: '最早添加' },
+  { value: 'name_asc', label: '名称 A–Z' },
+  { value: 'name_desc', label: '名称 Z–A' },
+  { value: 'size_desc', label: '从大到小' },
+  { value: 'size_asc', label: '从小到大' },
+]
 
 const route = useRoute()
 const router = useRouter()
-const searchStore = useSearchStore()
+const search = useSearchStore()
+const queue = useQueueStore()
+const phone = usePhoneStore()
+const library = useLibraryStore()
+const isPhone = useIsPhone()
+
+const text = (value: unknown) => (typeof value === 'string' ? value : '')
+
+// 目录、排序和页码写进地址，刷新后还在原处
+const folder = ref(text(route.query.folder))
+const sort = ref<PosterSort>(SORTS.find((s) => s.value === route.query.sort)?.value ?? 'time_desc')
+const page = ref(Math.max(1, parseInt(text(route.query.page)) || 1))
+const pageSize = ref(PAGE_SIZES.find((n) => String(n) === readPref('poster_page_size')) ?? 20)
 
 const items = ref<PosterItem[]>([])
 const folders = ref<PosterFolder[]>([])
-const folderFilter = ref<string>((route.query.folder as string) || '')
-const sortSelect = ref<PosterSort>('time_desc')
-const pageSize = ref<number>(Number(localStorage.getItem('poster_page_size')) || 20)
-const currentPage = ref(1)
 const total = ref(0)
-const selectedKeys = ref<Set<string>>(new Set())
+const ready = ref(false)
 const loading = ref(false)
 const loadError = ref('')
+let seq = 0
 
-const previewOpen = ref(false)
-const previewKey = ref<string | null>(null)
-const replaceOpen = ref(false)
-const replaceItem = ref<PosterItem | null>(null)
-const capturingCover = ref(false)
-const feedOpen = ref(false)
-const feedStartIndex = ref(0)
-
-let searchTimer: number | null = null
-let requestSeq = 0
-
-const totalPages = computed(() => Math.max(1, Math.ceil(total.value / pageSize.value)))
-const totalFolderCount = computed(() => folders.value.reduce((acc, f) => acc + f.count, 0))
-const rootFolderEntry = computed(() => folders.value.find((f) => f.folder === '') || null)
-const subFolders = computed(() => folders.value.filter((f) => Boolean(f.folder)))
-
-const displayTitle = computed(() => {
-  if (!folderFilter.value) return '本地视频'
-  if (folderFilter.value === ROOT_FOLDER_TOKEN) return '根目录'
-  return folderFilter.value
+const keyword = computed(() => search.keyword.trim())
+const title = computed(() => (folder.value === ROOT_FOLDER_TOKEN ? '根目录' : folder.value || '本地视频'))
+const folderTabs = computed(() => {
+  const root = folders.value.find((f) => !f.folder)
+  const subs = folders.value.filter((f) => f.folder)
+  return [
+    { id: ALL, label: '全部', count: folders.value.reduce((sum, f) => sum + f.count, 0) },
+    ...(root && subs.length ? [{ id: ROOT_FOLDER_TOKEN, label: '根目录', count: root.count }] : []),
+    ...subs.map((f) => ({ id: f.folder, label: f.folder, count: f.count })),
+  ]
 })
 
-function itemKey(i: PosterItem): string {
-  return i.folder + '::' + i.stem
+// stem 不唯一：同目录可以有 a.mp4 和 a.mkv
+const keyOf = (i: PosterItem) => `${i.folder}::${i.video}`
+
+function syncUrl() {
+  const query: Record<string, string> = {}
+  if (folder.value) query.folder = folder.value
+  if (sort.value !== 'time_desc') query.sort = sort.value
+  if (page.value > 1) query.page = String(page.value)
+  router.replace({ path: '/poster', query })
 }
 
-const previewIndex = computed(() => {
-  if (!previewKey.value) return -1
-  return items.value.findIndex((i) => itemKey(i) === previewKey.value)
-})
+const fetchPage = (target: number) =>
+  posterApi.list({
+    folder: folder.value || undefined,
+    q: keyword.value || undefined,
+    page: target,
+    page_size: pageSize.value,
+    sort: sort.value,
+  })
 
-const previewItem = computed<PosterItem | null>(() => {
-  if (previewIndex.value < 0) return null
-  return items.value[previewIndex.value] ?? null
-})
-
-const feedSlides = computed<FeedSlideItem[]>(() =>
-  items.value.map((i) => ({
-    id: itemKey(i),
-    title: i.meta_title || i.video,
-    videoUrl: i.video_url,
-    posterUrl: i.thumbnail_url || undefined,
-    duration: i.duration,
-    postedAt: i.posted_at,
-    commentCount: i.comment_count,
-    tweetUrl: i.tweet_url,
-    tweetAccount: i.tweet_account,
-    authorUrl: i.author_url,
-  }))
-)
-
-const allSelected = computed(
-  () => items.value.length > 0 && items.value.every((i) => selectedKeys.value.has(itemKey(i)))
-)
-
-function syncURL() {
-  const q: Record<string, string> = {}
-  if (folderFilter.value) q.folder = folderFilter.value
-  router.replace({ path: '/poster', query: q })
-}
-
-async function loadItems() {
-  const seq = ++requestSeq
+async function load(): Promise<void> {
+  const current = ++seq
   loading.value = true
   loadError.value = ''
   try {
-    const data = await posterApi.list({
-      folder: folderFilter.value || undefined,
-      q: searchStore.keyword.trim() || undefined,
-      page: currentPage.value,
-      page_size: pageSize.value,
-      sort: sortSelect.value,
-    })
-    if (seq !== requestSeq) return
-    if ((!data.items || data.items.length === 0) && currentPage.value > 1) {
-      loading.value = false
-      currentPage.value -= 1
-      return loadItems()
+    let data = await fetchPage(page.value)
+    // 删完最后一页，或地址里的页码太大
+    const lastPage = Math.max(1, Math.ceil((data.pagination?.total ?? 0) / pageSize.value))
+    if (current === seq && !data.items?.length && page.value > lastPage) {
+      page.value = lastPage
+      data = await fetchPage(lastPage)
     }
+    if (current !== seq) return
     items.value = data.items || []
     folders.value = data.folders || []
     total.value = data.pagination?.total ?? items.value.length
-    selectedKeys.value = new Set()
-  } catch (e: any) {
-    if (seq !== requestSeq) return
-    loadError.value = e?.message || '加载失败'
+    selection.clear()
+    ready.value = true
+    syncUrl()
+  } catch (e) {
+    if (current !== seq) return
+    loadError.value = errorText(e, '加载失败')
     items.value = []
     total.value = 0
   } finally {
-    if (seq === requestSeq) {
-      loading.value = false
-    }
+    if (current === seq) loading.value = false
   }
 }
 
-function selectFolder(folder: string) {
-  if (folderFilter.value === folder && !loading.value) return
-  folderFilter.value = folder
-  onFolderChange()
+function reset() {
+  page.value = 1
+  load()
+}
+function setFolder(id: string) {
+  const next = id === ALL ? '' : id
+  if (next === folder.value) return
+  folder.value = next
+  reset()
+}
+function setPageSize(size: number) {
+  pageSize.value = size
+  writePref('poster_page_size', String(size))
+  reset()
+}
+function setPage(next: number) {
+  page.value = next
+  load()
+  window.scrollTo({ top: 0, behavior: prefersReducedMotion() ? 'auto' : 'smooth' })
 }
 
-function onFolderChange() {
-  syncURL()
-  currentPage.value = 1
-  loadItems()
-}
+let searchTimer: number | null = null
+watch(keyword, () => {
+  if (searchTimer !== null) window.clearTimeout(searchTimer)
+  searchTimer = window.setTimeout(reset, 260)
+})
 
-function onSortChange() {
-  currentPage.value = 1
-  loadItems()
-}
-
-function onPageSizeChange() {
-  localStorage.setItem('poster_page_size', String(pageSize.value))
-  currentPage.value = 1
-  loadItems()
-}
-
-function onPageChange(p: number) {
-  currentPage.value = p
-  loadItems()
-  window.scrollTo({ top: 0, behavior: 'smooth' })
-}
-
-function toggleSelect(item: PosterItem) {
-  const k = itemKey(item)
-  if (selectedKeys.value.has(k)) selectedKeys.value.delete(k)
-  else selectedKeys.value.add(k)
-  selectedKeys.value = new Set(selectedKeys.value)
-}
-
-function toggleSelectAll() {
-  if (allSelected.value) {
-    for (const i of items.value) selectedKeys.value.delete(itemKey(i))
-  } else {
-    for (const i of items.value) selectedKeys.value.add(itemKey(i))
+// 队列里有视频下载完就刷新第一页；正在多选或播放时不打断
+watch(
+  () => queue.completed.size,
+  (now, before) => {
+    if (now > before && page.value === 1 && !selection.active && !playerOpen.value) load()
   }
-  selectedKeys.value = new Set(selectedKeys.value)
-}
+)
 
-function clearSelection() {
-  selectedKeys.value = new Set()
-}
+// ---- 选择与删除 ----
 
-function openPreview(item: PosterItem) {
-  previewKey.value = itemKey(item)
-  previewOpen.value = true
-}
+const selection = useSelection(() => items.value.map(keyOf))
+const deleting = ref(false)
 
-function openFeedMode() {
-  if (items.value.length === 0) return
-  feedStartIndex.value = previewIndex.value >= 0 ? previewIndex.value : 0
-  feedOpen.value = true
-}
-
-async function captureCoverForItem(target: PosterItem, file: File) {
-  if (capturingCover.value) return
-  capturingCover.value = true
+/** 返回真正删掉的文件名。部分失败时服务端给错误状态码，但仍会列出已删除的 */
+async function deleteFiles(name: string, videos: string[]): Promise<string[]> {
   try {
-    const r = await posterApi.replaceCover(target.folder, target.stem, file)
-    if (r.ok && r.thumb) {
-      const updated: PosterItem = {
-        ...target,
-        thumb: r.thumb,
-        thumbnail_url: `/api/poster-thumb?folder=${encodeURIComponent(target.folder)}&name=${encodeURIComponent(r.thumb)}&t=${Date.now()}`,
-      }
-      items.value = items.value.map((c) => (itemKey(c) === itemKey(target) ? updated : c))
-      ElMessage.success('已截取当前帧设为封面')
-    } else {
-      ElMessage.error(r.error || '设置封面失败')
-    }
+    return (await posterApi.delete(name, videos)).deleted || []
+  } catch (e) {
+    // 提示已由拦截器给出
+    return (e as AxiosError<{ deleted?: string[] }>).response?.data?.deleted ?? []
+  }
+}
+
+async function remove(targets: PosterItem[]) {
+  if (!targets.length || deleting.value) return
+  const what = targets.length === 1 ? `「${targets[0].meta_title || targets[0].video}」` : `选中的 ${targets.length} 个视频`
+  try {
+    await ElMessageBox.confirm('视频文件和封面会从 NAS 上彻底删除，无法恢复。', `删除${what}？`, {
+      confirmButtonText: '删除',
+      cancelButtonText: '取消',
+    })
   } catch {
-    // handled
+    return
+  }
+  deleting.value = true
+  const groups = new Map<string, PosterItem[]>()
+  for (const i of targets) groups.set(i.folder, [...(groups.get(i.folder) || []), i])
+  const removed = new Set<string>()
+  try {
+    for (const [name, group] of groups) {
+      const gone = new Set(await deleteFiles(name, group.map((i) => i.video)))
+      for (const i of group.filter((one) => gone.has(one.video))) {
+        removed.add(keyOf(i))
+        const id = i.video_id || i.stem
+        queue.forget(id)
+        library.notify({ type: 'deleted', id })
+      }
+    }
+    if (removed.size === targets.length) ElMessage.success(removed.size === 1 ? '已删除' : `已删除 ${removed.size} 个视频`)
+    else if (removed.size) ElMessage.warning(`删除了 ${removed.size} 个，还有 ${targets.length - removed.size} 个没有删掉`)
   } finally {
-    capturingCover.value = false
+    deleting.value = false
+    extra.value = extra.value.filter((i) => !removed.has(keyOf(i)))
+    items.value = items.value.filter((i) => !removed.has(keyOf(i)))
+    if (!playerOpen.value) load()
   }
 }
 
-async function captureFromFeed(slide: FeedSlideItem, file: File) {
-  const target = items.value.find((i) => itemKey(i) === slide.id)
-  if (target) await captureCoverForItem(target, file)
-}
+// ---- 封面 ----
 
-function stepPreview(delta: number) {
-  const nextIdx = previewIndex.value + delta
-  if (nextIdx >= 0 && nextIdx < items.value.length) {
-    previewKey.value = itemKey(items.value[nextIdx])
-  }
-}
+const replaceOpen = ref(false)
+const replaceItem = ref<PosterItem | null>(null)
+const capturing = ref(false)
 
 function openReplace(item: PosterItem) {
   replaceItem.value = item
   replaceOpen.value = true
 }
 
-async function deleteItem(item: PosterItem) {
+function applyThumb(target: PosterItem, thumb: string) {
+  const query = new URLSearchParams({ folder: target.folder, name: thumb, t: String(Date.now()) })
+  // 同名视频共用一张封面
+  const update = (i: PosterItem) =>
+    i.folder === target.folder && i.stem === target.stem ? { ...i, thumb, thumbnail_url: `/api/poster-thumb?${query}` } : i
+  items.value = items.value.map(update)
+  extra.value = extra.value.map(update)
+}
+
+async function capture(id: string, file: File) {
+  const target = feedItems.value.find((i) => keyOf(i) === id)
+  if (!target || capturing.value) return
+  capturing.value = true
   try {
-    await ElMessageBox.confirm(`确认删除 ${item.video} 吗？`, '提示', { type: 'warning' })
+    const r = await posterApi.replaceCover(target.folder, target.stem, file)
+    if (r.ok && r.thumb) {
+      applyThumb(target, r.thumb)
+      ElMessage.success('已设为封面')
+    } else ElMessage.error(r.error || '设置封面失败')
   } catch {
-    return
-  }
-  try {
-    const r = await posterApi.delete(item.folder, [item.stem])
-    if (r.ok) {
-      selectedKeys.value.delete(itemKey(item))
-      selectedKeys.value = new Set(selectedKeys.value)
-      ElMessage.success('已删除')
-      await loadItems()
-    }
-  } catch {
-    // handled
+    // 提示已由拦截器给出
+  } finally {
+    capturing.value = false
   }
 }
 
-async function batchDelete() {
-  if (selectedKeys.value.size === 0) return
-  try {
-    await ElMessageBox.confirm(`确认删除选中的 ${selectedKeys.value.size} 个视频吗？`, '提示', { type: 'warning' })
-  } catch {
-    return
-  }
-  const groups = new Map<string, string[]>()
-  for (const i of items.value) {
-    if (selectedKeys.value.has(itemKey(i))) {
-      const arr = groups.get(i.folder) || []
-      arr.push(i.stem)
-      groups.set(i.folder, arr)
-    }
-  }
-  try {
-    for (const [folder, stems] of groups) {
-      const r = await posterApi.delete(folder, stems)
-      if (!r.ok) {
-        ElMessage.error('删除失败')
-        return
-      }
-    }
-    selectedKeys.value.clear()
-    selectedKeys.value = new Set(selectedKeys.value)
-    ElMessage.success('批量删除完成')
-    await loadItems()
-  } catch {
-    // handled
-  }
-}
+// ---- 播放器：刷到本页末尾时接着取后面几页，不影响网格分页 ----
 
-function onCoverReplaced(newThumb: string) {
-  if (replaceItem.value) {
-    const item = replaceItem.value
-    const updated: PosterItem = {
-      ...item,
-      thumb: newThumb,
-      thumbnail_url: `/api/poster-thumb?folder=${encodeURIComponent(item.folder)}&name=${encodeURIComponent(newThumb)}&t=${Date.now()}`,
-    }
-    items.value = items.value.map((c) => (itemKey(c) === itemKey(item) ? updated : c))
-  }
-}
+const playerOpen = ref(false)
+const startId = ref<string | null>(null)
+const extra = ref<PosterItem[]>([])
+const extraPage = ref(0)
+let extraLoading = false
 
-// Debounced server-side keyword search across all folders & pages
-watch(
-  () => searchStore.keyword,
-  () => {
-    if (searchTimer !== null) {
-      window.clearTimeout(searchTimer)
-    }
-    searchTimer = window.setTimeout(() => {
-      currentPage.value = 1
-      loadItems()
-    }, 260)
-  }
+const feedItems = computed(() => [...items.value, ...extra.value])
+const feedHasMore = computed(() => Math.max(page.value, extraPage.value) * pageSize.value < total.value)
+const slides = computed<FeedItem[]>(() =>
+  feedItems.value.map((i) => ({
+    id: keyOf(i),
+    title: i.meta_title || i.video,
+    videoUrls: [i.video_url],
+    posterUrls: i.thumbnail_url ? [i.thumbnail_url] : [],
+    origin: i.folder || '本地视频',
+    duration: i.duration,
+    postedAt: i.posted_at,
+    commentCount: i.comment_count,
+    tweetUrl: i.tweet_url,
+    tweetAccount: cleanHandle(i.tweet_account),
+    authorUrl: i.author_url,
+    phone: posterPhoneRef(i),
+  }))
 )
 
-onMounted(async () => {
-  await loadItems()
+async function loadExtra() {
+  if (extraLoading || !feedHasMore.value) return
+  extraLoading = true
+  const current = seq
+  const next = Math.max(page.value, extraPage.value) + 1
+  try {
+    const data = await fetchPage(next)
+    if (current !== seq || !playerOpen.value) return
+    const known = new Set(feedItems.value.map(keyOf))
+    extra.value = [...extra.value, ...(data.items || []).filter((i) => !known.has(keyOf(i)))]
+    extraPage.value = next
+  } catch {
+    // 提示已由拦截器给出，继续往下滑会再试
+  } finally {
+    extraLoading = false
+  }
+}
+
+function play(id?: string) {
+  extra.value = []
+  extraPage.value = 0
+  startId.value = id ?? (items.value[0] ? keyOf(items.value[0]) : null)
+  playerOpen.value = true
+}
+watch(playerOpen, (open) => {
+  // 播放期间删过视频，关闭后补齐本页
+  if (!open && items.value.length < Math.min(pageSize.value, total.value - (page.value - 1) * pageSize.value)) load()
 })
 
+const grid = ref<HTMLElement | null>(null)
+const coverOf = (id: string) => grid.value?.querySelector<HTMLElement>(`[data-media-id="${CSS.escape(id)}"] [data-cover]`) ?? null
+
+function removeFromPlayer(id: string) {
+  const target = feedItems.value.find((i) => keyOf(i) === id)
+  if (target) remove([target])
+}
+
+function send(item: PosterItem) {
+  const ref = posterPhoneRef(item)
+  if (ref) phone.sendToPhone(ref.id, ref.body)
+}
+const isSent = (item: PosterItem) => phone.laterIds.has(item.video_id || item.stem)
+
+onMounted(() => {
+  load()
+  phone.ensureLoaded()
+})
 onBeforeUnmount(() => {
-  requestSeq += 1
-  if (searchTimer !== null) {
-    window.clearTimeout(searchTimer)
-  }
+  seq += 1
+  if (searchTimer !== null) window.clearTimeout(searchTimer)
 })
 </script>
 
 <template>
-  <div class="poster-page" :class="{ 'has-dock': selectedKeys.size > 0 }">
-    <!-- Douyin User Profile-Style Header -->
-    <header class="profile-head">
-      <div class="profile-left">
-        <div class="profile-avatar" aria-hidden="true">
-          <AppIcon name="library" :size="32" filled />
-        </div>
-        <div class="profile-info">
-          <h1 class="profile-name">{{ displayTitle }}</h1>
-          <div class="profile-stats">
-            <span>作品 <strong>{{ total }}</strong></span>
-            <span class="stat-sep">·</span>
-            <span>目录 <strong>{{ subFolders.length }}</strong></span>
-            <span v-if="loadError" class="err-inline">{{ loadError }}</span>
-            <span v-else-if="searchStore.keyword.trim()" class="stat-filter">
-              · 搜索 “{{ searchStore.keyword.trim() }}”
-            </span>
-          </div>
-        </div>
+  <div class="local-page" :class="{ 'has-dock': selection.active, 'hide-checks': selection.touch && !selection.active }">
+    <header class="profile">
+      <div class="avatar" aria-hidden="true"><AppIcon name="library" :size="30" filled /></div>
+      <div class="who">
+        <h1>{{ title }}</h1>
+        <p>{{ ready ? total : '—' }} 个作品<template v-if="keyword"> · 搜索“{{ keyword }}”</template></p>
       </div>
-
-      <div class="hero-actions">
-        <el-button type="primary" :disabled="items.length === 0" @click="openFeedMode">
-          <AppIcon name="play-fill" :size="16" />
-          沉浸刷片
-        </el-button>
-        <el-button @click="loadItems">
-          <AppIcon name="refresh" :size="16" :class="{ spin: loading }" />
-          刷新
-        </el-button>
-        <el-button :disabled="items.length === 0" @click="toggleSelectAll">
-          {{ allSelected ? '取消全选' : '全选本页' }}
-        </el-button>
+      <div class="actions">
+        <el-button type="primary" :disabled="!items.length" @click="play()"><AppIcon name="play-fill" :size="15" />沉浸刷片</el-button>
+        <el-button v-if="selection.touch" :disabled="!items.length" @click="selection.active ? selection.clear() : (selection.mode = true)">{{ selection.active ? '完成' : '选择' }}</el-button>
+        <el-button v-else :disabled="!items.length" @click="selection.toggleAll">{{ selection.all ? '取消全选' : '全选本页' }}</el-button>
+        <button type="button" class="icon-btn" title="刷新" aria-label="刷新" :disabled="loading" @click="load"><AppIcon name="refresh" :size="19" :class="{ spin: loading }" /></button>
       </div>
     </header>
 
-    <!-- Douyin Underline Tabs + Compact Controls -->
-    <div class="underline-bar">
-      <div class="folder-tabs" role="tablist" aria-label="文件夹分类">
-        <button
-          type="button"
-          class="u-tab"
-          role="tab"
-          :aria-selected="folderFilter === ''"
-          @click="selectFolder('')"
-        >
-          <span>全部</span>
-          <span class="u-count">{{ totalFolderCount }}</span>
-        </button>
-        <button
-          v-if="rootFolderEntry && subFolders.length > 0"
-          type="button"
-          class="u-tab"
-          role="tab"
-          :aria-selected="folderFilter === ROOT_FOLDER_TOKEN"
-          @click="selectFolder(ROOT_FOLDER_TOKEN)"
-        >
-          <span>根目录</span>
-          <span class="u-count">{{ rootFolderEntry.count }}</span>
-        </button>
-        <button
-          v-for="f in subFolders"
-          :key="f.folder"
-          type="button"
-          class="u-tab"
-          role="tab"
-          :aria-selected="folderFilter === f.folder"
-          @click="selectFolder(f.folder)"
-        >
-          <span>{{ f.folder }}</span>
-          <span class="u-count">{{ f.count }}</span>
-        </button>
-      </div>
-
-      <div class="bar-controls">
-        <el-select v-model="sortSelect" size="small" style="width: 124px;" @change="onSortChange">
-          <el-option label="最新修改" value="time_desc" />
-          <el-option label="最早修改" value="time_asc" />
-          <el-option label="名称降序" value="name_desc" />
-          <el-option label="名称升序" value="name_asc" />
-          <el-option label="大小从大到小" value="size_desc" />
-          <el-option label="大小从小到大" value="size_asc" />
-        </el-select>
-        <el-select v-model="pageSize" size="small" style="width: 82px;" @change="onPageSizeChange">
-          <el-option :value="10" label="10/页" />
-          <el-option :value="15" label="15/页" />
-          <el-option :value="20" label="20/页" />
-          <el-option :value="25" label="25/页" />
-          <el-option :value="30" label="30/页" />
-          <el-option :value="50" label="50/页" />
-        </el-select>
+    <div class="bar">
+      <UnderlineTabs :model-value="folder || ALL" :items="folderTabs" label="文件夹" @update:model-value="setFolder" />
+      <div class="selects">
+        <el-select v-model="sort" size="small" aria-label="排序" @change="reset"><el-option v-for="s in SORTS" :key="s.value" :label="s.label" :value="s.value" /></el-select>
+        <el-select :model-value="pageSize" size="small" aria-label="每页数量" class="size" @change="setPageSize"><el-option v-for="n in PAGE_SIZES" :key="n" :value="n" :label="`${n} 个`" /></el-select>
       </div>
     </div>
 
-    <!-- Poster Grid -->
-    <div v-loading="loading" class="grid-stage">
-      <div v-if="items.length === 0 && !loading" class="dy-empty">
-        <div class="dy-empty-icon">
-          <AppIcon name="film" :size="40" />
-        </div>
-        <div class="dy-empty-title">暂无本地视频</div>
-        <div class="dy-empty-desc">
-          {{ searchStore.keyword.trim() ? '跨目录搜索未找到匹配的作品' : '当前筛选条件下未找到视频或 .strm 条目' }}
-        </div>
+    <div class="stage" :aria-busy="loading">
+      <div v-if="!ready && loading" class="grid" aria-label="正在加载">
+        <div v-for="n in 12" :key="n"><div class="dy-skeleton ghost" /><div class="dy-skeleton ghost-line" /></div>
       </div>
-      <div v-else class="poster-grid">
+      <StatePanel v-else-if="loadError" icon="alert-circle" title="没能读取本地视频" :text="loadError" error><el-button type="primary" @click="load">重试</el-button></StatePanel>
+      <StatePanel
+        v-else-if="!items.length"
+        icon="film"
+        :title="keyword ? '没有找到相关视频' : '这里还没有视频'"
+        :text="keyword ? '换个关键词试试，文件名、标题、作者都能搜' : '下载完成的视频会出现在这里，放进目录的视频文件也会自动识别'"
+      >
+        <el-button v-if="keyword" @click="search.clear()">清空搜索</el-button>
+        <el-button v-else type="primary" @click="router.push('/waterfall')">去看看远程视频</el-button>
+      </StatePanel>
+      <div v-else ref="grid" class="grid" :class="{ 'is-loading': loading }">
         <PosterCard
-          v-for="item in items"
-          :key="itemKey(item)"
+          v-for="(item, index) in items"
+          :key="keyOf(item)"
+          :style="{ '--i': index }"
           :item="item"
-          :selected="selectedKeys.has(itemKey(item))"
-          @toggle-select="toggleSelect(item)"
-          @preview="openPreview(item)"
+          :media-id="keyOf(item)"
+          :selected="selection.has(keyOf(item))"
+          :sent="isSent(item)"
+          :can-send="Boolean(item.media_key)"
+          @open="selection.mode ? selection.toggle(keyOf(item)) : play(keyOf(item))"
+          @toggle-select="selection.toggle(keyOf(item))"
+          @send="send(item)"
           @replace-cover="openReplace(item)"
-          @delete="deleteItem(item)"
+          @delete="remove([item])"
         />
       </div>
     </div>
 
-    <!-- Pagination -->
-    <div v-if="total > 0" class="pager-wrap">
-      <span class="pager-summary muted">第 {{ currentPage }} / {{ totalPages }} 页</span>
+    <div v-if="total > pageSize" class="pager">
       <el-pagination
-        :current-page="currentPage"
+        :current-page="page"
         :page-size="pageSize"
         :total="total"
-        layout="prev, pager, next, jumper, total"
-        @current-change="onPageChange"
+        :pager-count="isPhone ? 5 : 7"
+        :layout="isPhone ? 'prev, pager, next' : 'prev, pager, next, jumper'"
+        @current-change="setPage"
       />
     </div>
 
-    <!-- Flat Selection Action Bar -->
-    <Transition name="dock-slide">
-      <div v-if="selectedKeys.size > 0" class="floating-action-dock" role="toolbar" aria-label="批量操作">
-        <div class="dock-count">
-          <span class="dock-count-badge">{{ selectedKeys.size }}</span>
-          <span>已选视频</span>
-        </div>
+    <Transition name="dock">
+      <div v-if="selection.active" class="action-dock" role="toolbar" aria-label="批量操作">
+        <div class="dock-count"><b>{{ selection.ids.size }}</b><span>已选视频</span></div>
         <div class="dock-actions">
-          <el-button size="small" @click="clearSelection">取消</el-button>
-          <el-button size="small" @click="toggleSelectAll">
-            {{ allSelected ? '取消全选' : '全选本页' }}
-          </el-button>
-          <el-button size="small" type="primary" @click="batchDelete"><AppIcon name="trash" :size="14" />批量删除</el-button>
+          <el-button size="small" @click="selection.clear">取消</el-button>
+          <el-button size="small" @click="selection.toggleAll">{{ selection.all ? '取消全选' : '全选本页' }}</el-button>
+          <el-button size="small" type="danger" :loading="deleting" :disabled="!selection.ids.size" @click="remove(items.filter((i) => selection.has(keyOf(i))))"><AppIcon v-if="!deleting" name="trash" :size="14" />删除</el-button>
         </div>
       </div>
     </Transition>
 
-    <VideoPreviewDialog
-      v-model="previewOpen"
-      :title="previewItem?.meta_title || previewItem?.video || '视频预览'"
-      :meta="previewItem ? previewItem.folder || '根目录' : ''"
-      :position-label="previewIndex >= 0 ? `${previewIndex + 1} / ${items.length}` : ''"
-      :video-url="previewItem?.video_url || ''"
-      :poster-url="previewItem?.thumbnail_url || ''"
-      :duration="previewItem?.duration"
-      :posted-at="previewItem?.posted_at"
-      :comment-count="previewItem?.comment_count"
-      :tweet-url="previewItem?.tweet_url"
-      :tweet-account="previewItem?.tweet_account"
-      :author-url="previewItem?.author_url"
-      :url-cd="previewItem?.url_cd"
-      :show-capture-cover="true"
-      :capturing-cover="capturingCover"
-      :has-prev="previewIndex > 0"
-      :has-next="previewIndex >= 0 && previewIndex < items.length - 1"
-      @prev="stepPreview(-1)"
-      @next="stepPreview(1)"
-      @capture-cover="(file) => previewItem && captureCoverForItem(previewItem, file)"
-    />
-
     <FeedPlayerOverlay
-      v-model="feedOpen"
-      :items="feedSlides"
-      :start-index="feedStartIndex"
-      :show-capture-cover="true"
-      :capturing-cover="capturingCover"
-      @capture-cover="captureFromFeed"
+      v-model="playerOpen"
+      local
+      :items="slides"
+      :start-id="startId"
+      :has-more="feedHasMore"
+      :capturing="capturing"
+      :cover-of="coverOf"
+      @need-more="loadExtra"
+      @capture-cover="capture"
+      @delete="removeFromPlayer"
     />
-
-    <ReplaceCoverDialog
-      v-model="replaceOpen"
-      :item="replaceItem"
-      @replaced="onCoverReplaced"
-    />
+    <ReplaceCoverDialog v-model="replaceOpen" :item="replaceItem" @replaced="(thumb) => replaceItem && applyThumb(replaceItem, thumb)" />
   </div>
 </template>
 
 <style scoped>
-.poster-page {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
-.profile-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  flex-wrap: wrap;
-  padding: 6px 0 4px;
-}
-
-.profile-left {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  min-width: 0;
-}
-
-.profile-avatar {
-  width: 72px;
-  height: 72px;
-  border: 2px solid var(--dy-line-strong);
-  border-radius: 50%;
-  background: var(--dy-surface);
-  color: rgba(255, 255, 255, 0.8);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-}
-
-.profile-info {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-.profile-name {
-  margin: 0;
-  font-size: 22px;
-  font-weight: 600;
-  color: #fff;
-  line-height: 1.3;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.profile-stats {
-  margin-top: 4px;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 13px;
-  color: var(--dy-text-2);
-  flex-wrap: wrap;
-}
-.profile-stats strong {
-  color: #fff;
-  font-weight: 600;
-}
-.stat-sep {
-  color: var(--dy-text-3);
-}
-.stat-filter {
-  color: var(--dy-text-2);
-}
-.err-inline {
-  color: var(--dy-red);
-}
-
-.hero-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.underline-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  flex-wrap: wrap;
-  border-bottom: 1px solid var(--dy-line);
-}
-
-.folder-tabs {
-  display: flex;
-  align-items: center;
-  gap: 24px;
-  flex: 1;
-  overflow-x: auto;
-  min-width: 0;
-  scrollbar-width: none;
-}
+.profile { display: flex; align-items: center; gap: 16px; padding: 4px 0 12px; }
+.avatar { display: grid; place-items: center; flex-shrink: 0; width: 68px; height: 68px; border-radius: 50%; background: linear-gradient(var(--dy-surface), var(--dy-surface)) padding-box, linear-gradient(135deg, var(--dy-cyan), var(--dy-red)) border-box; border: 2px solid transparent; }
+.who { flex: 1; min-width: 0; }
+h1 { margin: 0; overflow: hidden; font-size: 24px; font-weight: 700; line-height: 32px; text-overflow: ellipsis; white-space: nowrap; }
+.who p { margin: 2px 0 0; overflow: hidden; font-size: 14px; color: var(--dy-text-2); text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.actions .el-button + .el-button { margin-left: 0; }
+.actions .icon-btn { width: 36px; height: 36px; color: var(--dy-text-2); }
+.bar { display: flex; align-items: center; justify-content: space-between; gap: 24px; margin-bottom: 16px; border-bottom: 1px solid var(--dy-line); }
+.selects { display: flex; gap: 8px; flex-shrink: 0; }
+.selects .el-select { width: 122px; }
+.selects .size { width: 84px; }
+.stage { min-height: 50vh; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(212px, 1fr)); gap: 18px 16px; transition: opacity .2s; }
+.grid.is-loading { opacity: .5; }
+.ghost { aspect-ratio: 3 / 4; border-radius: var(--dy-radius-lg); }
+.ghost-line { width: 70%; height: 13px; margin: 10px 0 20px; border-radius: 6px; }
+.pager { display: flex; justify-content: center; padding: 26px 0 8px; }
+.has-dock { padding-bottom: 76px; }
 @media (max-width: 640px) {
-  .folder-tabs {
-    flex: 0 0 100%;
-    gap: 18px;
-    scrollbar-width: none;
-  }
-  .folder-tabs::-webkit-scrollbar {
-    display: none;
-  }
-}
-
-.u-tab {
-  position: relative;
-  border: none;
-  background: transparent;
-  padding: 10px 0 12px;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-family: inherit;
-  font-size: 16px;
-  font-weight: 500;
-  color: var(--dy-text-3);
-  cursor: pointer;
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-.u-tab:hover {
-  color: rgba(255, 255, 255, 0.85);
-}
-.u-tab[aria-selected="true"] {
-  color: #fff;
-  font-weight: 600;
-}
-.u-tab[aria-selected="true"]::after {
-  content: '';
-  position: absolute;
-  left: 50%;
-  transform: translateX(-50%);
-  width: 26px;
-  bottom: 0;
-  height: 3px;
-  background: var(--dy-red);
-  border-radius: 2px;
-}
-
-.u-count {
-  font-size: 13px;
-  color: rgba(255, 255, 255, 0.42);
-  font-weight: 400;
-}
-.u-tab[aria-selected="true"] .u-count {
-  color: rgba(255, 255, 255, 0.72);
-}
-
-.bar-controls {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding-bottom: 6px;
-}
-
-.grid-stage {
-  min-height: 220px;
-}
-
-.pager-wrap {
-  margin-top: 10px;
-  padding-bottom: 18px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 10px;
-  overflow-x: auto;
-}
-.poster-page.has-dock .pager-wrap {
-  padding-bottom: 86px;
-}
-.pager-summary {
-  font-size: 12px;
-}
-
-@media (max-width: 640px) {
-  .poster-page { gap: 12px; }
-  .profile-head { gap: 12px; padding: 0; }
-  .profile-avatar { width: 54px; height: 54px; }
-  .profile-name { font-size: 18px; }
-  .stat-filter, .err-inline { overflow-wrap: anywhere; }
-  .hero-actions { width: 100%; }
-  .hero-actions :deep(.el-button) { flex: 1; }
-  .underline-bar { gap: 8px; border: 0; }
-  .folder-tabs { border-bottom: 1px solid var(--dy-line); }
-  .bar-controls { padding-bottom: 0; }
-  .pager-wrap :deep(.el-pagination) { justify-content: center; flex-wrap: wrap; row-gap: 8px; }
-  .pager-wrap :deep(.el-pager li) { min-width: 26px; margin-inline: 0; }
-  .poster-page.has-dock .pager-wrap {
-    padding-bottom: calc(var(--dy-bottomnav-h) + 84px);
-  }
+  .profile { flex-wrap: wrap; gap: 12px; padding: 4px 2px 6px; }
+  .avatar { width: 56px; height: 56px; }
+  h1 { font-size: 20px; line-height: 28px; }
+  .who p { font-size: 13px; }
+  .actions { width: 100%; }
+  .actions .el-button { flex: 1; }
+  .actions .icon-btn { width: 40px; height: 40px; }
+  .bar { flex-direction: column; align-items: stretch; gap: 0; margin-bottom: 10px; border: 0; }
+  .selects { padding-top: 8px; }
+  .selects .el-select { flex: 1; width: auto; }
+  .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 8px; }
 }
 </style>

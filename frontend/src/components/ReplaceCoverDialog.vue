@@ -37,19 +37,22 @@ watch(
 
 onBeforeUnmount(revokePreview)
 
+const MAX_SIZE = 20 * 1024 * 1024
+
 function onFileChange(uploadFile: { raw?: File }) {
   if (!uploadFile.raw) return
+  // 拖入的文件不受 accept 限制，需要自己检查
+  if (!/^image\/(jpeg|png|webp)$/.test(uploadFile.raw.type) || uploadFile.raw.size > MAX_SIZE) {
+    ElMessage.warning('请选择 20 MB 以内的 JPG、PNG 或 WebP 图片')
+    return
+  }
   revokePreview()
   file.value = uploadFile.raw
   previewUrl.value = URL.createObjectURL(uploadFile.raw)
 }
 
-function onFileRemove() {
-  file.value = null
-  revokePreview()
-}
-
 async function submit() {
+  if (saving.value) return
   if (!props.item || !file.value) {
     ElMessage.warning('请选择图片文件')
     return
@@ -65,7 +68,7 @@ async function submit() {
       ElMessage.error(r.error || '替换失败')
     }
   } catch {
-    // handled
+    // 提示已由拦截器给出
   } finally {
     saving.value = false
   }
@@ -108,17 +111,15 @@ function close() {
     <el-upload
       drag
       :auto-upload="false"
-      :show-file-list="true"
-      :limit="1"
-      accept="image/*"
+      :show-file-list="false"
+      accept="image/jpeg,image/png,image/webp"
       :on-change="onFileChange"
-      :on-remove="onFileRemove"
       class="cover-uploader"
     >
       <div class="upload-inner">
         <AppIcon name="upload" :size="22" class="upload-icon" />
         <div class="upload-text">拖拽图片到此处，或 <span>点击选择</span></div>
-        <div class="upload-hint">支持 JPG / PNG / WebP</div>
+        <div class="upload-hint">JPG、PNG 或 WebP，20 MB 以内</div>
       </div>
     </el-upload>
 
@@ -155,7 +156,9 @@ function close() {
   margin-bottom: 6px;
 }
 .compare-frame {
-  aspect-ratio: 16 / 10;
+  aspect-ratio: 3 / 4;
+  max-height: 260px;
+  margin: 0 auto;
   border-radius: 12px;
   overflow: hidden;
   background: rgba(255, 255, 255, 0.04);
@@ -201,9 +204,4 @@ function close() {
   color: var(--dy-text-3);
 }
 
-.dialog-footer {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-}
 </style>

@@ -1,6 +1,10 @@
-fastapi==0.115.6
-uvicorn==0.32.1
-python-multipart==0.0.18
-requests==2.32.3
-apscheduler==3.10.4
-Pillow==11.1.0
+fastapi==0.170.9
+starlette==1.11.2
+anyio==4.17.0
+uvicorn==0.58.0
+h11==0.16.0
+python-multipart==0.0.37
+requests==2.34.2
+urllib3==2.8.1
+apscheduler==3.11.4
+Pillow==13.0.0

@@ -1,0 +1,41 @@
+{
+  "说明": "三端共用的视频 ID 对照样本。input 为站点返回的原始字段，id 为 NAS、Xtok、ArkXtok 都必须得到的 video_id（规则见 XTOK_API.md 第 3 节）。",
+  "pektino": [
+    {"input": {"id": "m_abc123", "url_cd": "T3L2dYtECj", "url": "https://video.twimg.com/a/clip.mp4"}, "id": "m_abc123"},
+    {"input": {"id": 48213, "url": "https://video.twimg.com/a/clip.mp4"}, "id": "48213"},
+    {"input": {"id": "0", "url_cd": "T3L2dYtECj", "url": "https://video.twimg.com/a/clip.mp4"}, "id": "T3L2dYtECj"},
+    {"input": {"id": null, "url_cd": "T3L2dYtECj", "url": "https://video.twimg.com/a/clip.mp4"}, "id": "T3L2dYtECj"},
+    {"input": {"url": "https://video.twimg.com/amplify_video/1900000000000000001/vid/avc1/720x1280/clip.mp4?tag=12"}, "id": "1900000000000000001"},
+    {"input": {"url": "https://pektino.com/files/summer_clip-01.mp4"}, "id": "summer_clip-01"},
+    {"input": {"url": "https://pektino.com/files/summer%20clip.mp4"}, "id": "cd686c40ef4199e5"},
+    {"input": {"url": "https://pektino.com/files/%E6%B5%B7%E8%BE%B9.mp4"}, "id": "806f74ece1ddbb52"},
+    {"input": {"url": "https://pektino.com/"}, "id": "5d52dae428c33f7a"}
+  ],
+  "twiidol": [
+    {"input": {"tweetId": "1900000000000000001", "mediaKey": "1900000000000000009"}, "id": "1900000000000000001"},
+    {"input": {"tweetId": null, "mediaKey": "1900000000000000009"}, "id": "1900000000000000009"},
+    {"input": {"tweetId": "", "mediaKey": "13_1900000000000000009"}, "id": null},
+    {"input": {"tweetId": "123456789"}, "id": null}
+  ],
+  "twiclip": [
+    {"input": {"id": "x-1900000000000000002"}, "id": "1900000000000000002"},
+    {"input": {"id": "x-1900000000000000002-1"}, "id": "1900000000000000002"},
+    {"input": {"id": "x-1900000000000000002-0"}, "id": "1900000000000000002_0"},
+    {"input": {"id": "x-1900000000000000002-3"}, "id": "1900000000000000002_3"},
+    {"input": {"id": "x-190000"}, "id": "twiclip_x-190000"},
+    {"input": {"id": "twixive-1900000000000000001"}, "id": "1900000000000000001"},
+    {"input": {"id": "cosxive-1900000000000000001"}, "id": "1900000000000000001"},
+    {"input": {"id": "pektino-aB3_9Z"}, "id": "twiclip_pektino-aB3_9Z", "url_cd": "aB3_9Z"},
+    {"input": {"id": "00000000-0000-4000-8000-000000000003"}, "id": "twiclip_00000000-0000-4000-8000-000000000003"},
+    {"input": {"id": "a__b_"}, "id": "twiclip_a__b_"},
+    {"input": {"id": "LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL"},
+     "id": "twiclip_LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL"},
+    {"input": {"id": "abc"}, "id": null},
+    {"input": {"id": "../media"}, "id": null}
+  ],
+  "sfmcompile": [
+    {"input": {"slug": "sample-post-1"}, "id": "sfmcompile_sample-post-1"},
+    {"input": {"slug": "My.Clip (final)"}, "id": "sfmcompile_My_Clip__final_"},
+    {"input": {"slug": "中文-clip"}, "id": "sfmcompile___-clip"}
+  ]
+}

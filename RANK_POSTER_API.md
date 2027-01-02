@@ -5,6 +5,7 @@
 - 服务端口：`2617`
 - Base URL：`http://<host>:2617`
 - 图片与链接接口使用同一份榜单快照，序号严格一一对应。
+- 网页后台设置了登录密码后，这两个接口也需要登录，未登录返回 401。供外部系统无人值守调用时，请不要设置后台密码，或先调用 `POST /api/admin/login` 取得会话 Cookie。
 
 ---
 
@@ -47,7 +48,7 @@ GET /api/rank-poster/image
 ### 成功响应
 
 - `Content-Type: image/jpeg`
-- `Cache-Control: public, max-age=600`
+- `Cache-Control: private, max-age=600`
 
 直接返回 JPEG 图片流，可用 `<img src>` 或下载工具读取。
 
@@ -177,5 +178,5 @@ curl "http://127.0.0.1:2617/api/rank-poster/links?type=month&groups=3"
 
 - 榜单快照按 `(type, groups)` 在内存中缓存 10 分钟，图片接口和链接接口共用同一份快照。
 - 拼图生成后按榜单条目 ID 落盘缓存，榜单未变化时直接返回已有图片。
-- 图片响应头 `Cache-Control: public, max-age=600`，客户端 10 分钟内可能复用缓存。
+- 图片响应头 `Cache-Control: private, max-age=600`，客户端 10 分钟内可能复用缓存。
 - 如果先调用图片接口、再调用链接接口，且两次调用间隔超过 10 分钟，榜单可能已更新，序号内容可能变化。需要严格一致时，请在 10 分钟内成对调用。

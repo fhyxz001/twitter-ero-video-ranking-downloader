@@ -20,9 +20,28 @@ env:
   ACR_IMAGE: docker-hexb/twitter-ero-video-ranking-downloader
 
 jobs:
+  test:
+    # 与镜像相同的 Python 版本；测试只用本地假站点，不访问外网
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Run backend tests
+        run: |
+          pip install -r requirements.txt
+          python -m unittest discover -s tests
+
   push-acr:
     # push 到 master：构建 amd64 镜像并推送阿里云 ACR，NAS 端 docker compose pull 即可更新
     if: github.event_name == 'push'
+    needs: test
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository

@@ -1,674 +1,660 @@
-"""多数据源扩展客户端：支持 Pektino（默认主源）、TwiIdol、TwiClip。
+"""TwiIdol / TwiClip / SFMCompile 客户端与四个数据源的统一入口。
 
-说明：
-- CosXive (cosxive.net) 存在 18+ 年龄确认弹窗与 Cloudflare 拦截，且 robots.txt 禁用 /api/，
-  按合规原则不绕过年龄门，暂不接入；TwiClip 聚合池中已间接包含部分 cosxive-* 条目。
-- hotbunny / porn4fans / perverzija / xgroovy 触发 Cloudflare JS 挑战，不绕过，暂不接入。
-- 各备用源启用独立限流（同域名请求间隔 ≥1s）、内存 TTL 缓存（15 分钟，随机流除外），
-  遇到 403/429/451/Cloudflare 验证页立即中止报错，避免重试风暴。
-- 单站失效不影响主源 Pektino，每个数据源均可独立开关。
+解析、分页、限流和退避规则与 Android 端保持一致：
+- 同一站点的请求串行执行，最小间隔 1 秒（SFMCompile 1.2 秒）；
+- 遇到 403/429/451、非预期重定向或验证页立即暂停 15 分钟，不重试、不绕过；
+- 其他失败按 2 秒起翻倍退避，最长 60 秒；
+- 非随机榜单缓存 15 分钟。单站失效不影响其他数据源。
 """
 import re
 import threading
 import time
 from collections import OrderedDict
 from datetime import datetime, timezone
-from typing import Dict, List, Optional, Tuple
-from urllib.parse import quote, urlparse
+from typing import Callable, Dict, List, Optional, Tuple
+from urllib.parse import urlencode, urlsplit
 
 import requests
 
-from app.config import (
-    ALLOWED_CATEGORY_SLUGS,
-    DEFAULT_SOURCE,
-    REQUEST_TIMEOUT,
-    SOURCE_IDS,
-    WATERFALL_SORT_OPTIONS,
-)
 from app.media_api import (
     PROBE_TIMEOUT,
-    USER_AGENT,
-    _clean_handle,
-    _safe_http_url,
-    _safe_int,
-    extract_source_links,
+    REQUEST_TIMEOUT,
+    SourceBlocked,
+    author_link,
+    clean_handle,
+    distinct_items,
     fetch_movie_source_info,
     fetch_pektino_media,
-    generate_video_id,
+    friendly_request_error,
+    is_restricted,
+    load_json,
+    parse_x_post,
     probe_source as probe_pektino_source,
+    round_half_up,
+)
+from app.media_rules import (
+    CLIP_ID_RE,
+    PEKTINO_HOSTS,
+    TWIIDOL_HOST,
+    TWICLIP_HOST,
+    SFMCOMPILE_HOST,
+    X_IMAGE_HOST,
+    check_video_url,
+    clip_identity,
+    sfmcompile_video_id,
+)
+from app.net import decode_body, open_url, read_limited
+from app.source_specs import (
+    DEFAULT_SOURCE,
+    SOURCE_IDS,
+    SOURCE_SPECS,
+    find_range,
+    public_source,
+    resolve_range,
 )
 
-# ── 站点常量 ──
-TWIIDOL_ORIGIN = "https://www.twiidol.com"
-TWICLIP_ORIGIN = "https://twiclip.app"
+TWIIDOL_ORIGIN = f"https://{TWIIDOL_HOST}"
+TWICLIP_ORIGIN = f"https://{TWICLIP_HOST}"
+SFMCOMPILE_ORIGIN = f"https://{SFMCOMPILE_HOST}"
 
-ALLOWED_MEDIA_HOSTS = {
-    "video.twimg.com",
-    "pbs.twimg.com",
-    "twiclip.app",
-    "www.twiclip.app",
-    "pektino.com",
-    "www.pektino.com",
-}
-ALLOWED_X_HOSTS = {
-    "x.com",
-    "www.x.com",
-    "mobile.x.com",
-    "twitter.com",
-    "www.twitter.com",
-    "mobile.twitter.com",
-}
-
-CACHE_TTL_SECONDS = 900  # 15 分钟（文档建议 10–30 分钟）
+CACHE_TTL_SECONDS = 15 * 60
+LINK_CACHE_TTL_SECONDS = 3600
 MAX_CACHE_ENTRIES = 128
-SOURCE_CACHE_TTL_SECONDS = 3600
-MIN_REQUEST_INTERVAL_SECONDS = 1.0  # 同域名最小请求间隔
+BLOCK_SECONDS = 15 * 60
+MIN_BACKOFF_SECONDS = 2.0
+MAX_BACKOFF_SECONDS = 60.0
+QUEUE_TIMEOUT_SECONDS = 45
 
-_CLIP_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,80}$")
-_PEKTINO_PREFIX_RE = re.compile(r"^pektino-([A-Za-z0-9_-]{6,32})$")
-_MEDIA_PREFIX_RE = re.compile(r"^(?:twixive|cosxive)-(\d{10,25})$")
-_X_PREFIX_RE = re.compile(r"^x-(\d{10,25})(?:-(\d+))?$")
-_FS_UNSAFE_RE = re.compile(r"[^A-Za-z0-9_-]")
-_CAPTION_HANDLE_PREFIX_RE = re.compile(r"^@[A-Za-z0-9_]{1,30}(?:\s*·\s*|\s+|$)")
+# 榜单 → (range, metric)
+TWIIDOL_BOARDS = {
+    "daily": ("24h", "downloads"),
+    "weekly": ("1w", "downloads"),
+    "monthly": ("1m", "downloads"),
+    "yearly": ("1y", "downloads"),
+    "weekly_likes": ("1w", "likes"),
+    "monthly_likes": ("1m", "likes"),
+    "yearly_likes": ("1y", "likes"),
+}
+TWICLIP_BOARDS = {
+    "trending": "heat", "daily": "1d", "weekly": "7d", "monthly": "30d", "newest": "newest", "all": "all",
+}
+TWICLIP_SORTS = {"pv": "views", "favorite": "likes", "duration_desc": "duration", "newest": "recent"}
+TWICLIP_PAGE_SIZE = 40
+TWICLIP_NEWEST_PAGE_SIZE = 20
 
-# 数据源元信息与能力声明，供前端按能力降级展示
-SOURCE_SPECS: Dict[str, dict] = {
-    "pektino": {
-        "id": "pektino",
-        "label": "Pektino",
-        "ranges": ["daily", "weekly", "monthly", "all", "treasure", "trending", "random"],
-        "supports_category": True,
-        "supports_sort": ["default", "pv", "favorite", "newest", "duration_desc", "duration_asc"],
-        "note": "",
-    },
-    "twiidol": {
-        "id": "twiidol",
-        "label": "TwiIdol",
-        "ranges": ["daily", "weekly", "monthly", "all", "newest", "random"],
-        "supports_category": False,
-        "supports_sort": ["default", "favorite"],
-        "note": "日本偶像/写真垂直补充池；列表直含 mp4，无 X 原生播放/点赞数与时长",
-    },
-    "twiclip": {
-        "id": "twiclip",
-        "label": "TwiClip",
-        "ranges": ["daily", "weekly", "monthly", "all", "trending", "newest"],
-        "supports_category": False,
-        "supports_sort": ["default", "pv", "favorite", "newest", "duration_desc", "duration_asc"],
-        "note": "多上游聚合池（含 Pektino/TwiXive/CosXive 等）；部分点赞为估算值，播放/下载时按需解析直链",
-    },
+
+# ── 限流与退避 ──
+
+class SourcePaused(ValueError):
+    """仍在暂停期内，没有发出请求。"""
+
+
+class SiteGate:
+    """单个站点的访问闸门。serial 为 False 时只负责暂停，不排队也不限间隔。"""
+
+    def __init__(self, name: str, interval: float, clock: Callable[[], float] = time.monotonic,
+                 sleep: Callable[[float], None] = time.sleep, serial: bool = True):
+        self.name = name
+        self.interval = interval
+        self.serial = serial
+        self.clock = clock
+        self.sleep = sleep
+        self._lock = threading.Lock()
+        self.reset()
+
+    def reset(self) -> None:
+        self._next = float("-inf")
+        self._blocked_until = float("-inf")  # 站点明确要求暂停
+        self._retry_at = float("-inf")  # 普通失败后的退避
+        self._backoff = MIN_BACKOFF_SECONDS
+
+    def _check_paused(self, until: float) -> None:
+        if self.clock() < until:
+            raise SourcePaused(f"{self.name} 已暂停请求，请稍后再试")
+
+    def _take_slot(self) -> None:
+        wait = self._next - self.clock()
+        if wait > 0:
+            self.sleep(wait)
+        self._next = self.clock() + self.interval
+
+    def block(self) -> None:
+        self._blocked_until = self.clock() + BLOCK_SECONDS
+
+    def resume(self) -> None:
+        self._blocked_until = self._retry_at = float("-inf")
+
+    def pace(self) -> None:
+        """下载走同一站点时占一个请求名额，但不在传输期间占住闸门。"""
+        if not self._lock.acquire(timeout=QUEUE_TIMEOUT_SECONDS):
+            raise ValueError(f"{self.name} 请求排队超时，请稍后再试")
+        try:
+            self._check_paused(self._blocked_until)
+            self._take_slot()
+        finally:
+            self._lock.release()
+
+    def call(self, fetch: Callable[[], object], *, backoff: bool = True, probe: bool = False):
+        """probe 用于设置页手动测速：暂停期间也放行一次，失败不影响正常请求，成功则解除暂停。"""
+        if self.serial and not self._lock.acquire(timeout=QUEUE_TIMEOUT_SECONDS):
+            raise ValueError(f"{self.name} 请求排队超时，请稍后再试")
+        try:
+            if not probe:
+                self._check_paused(max(self._blocked_until, self._retry_at))
+            if self.serial:
+                self._take_slot()
+            try:
+                result = fetch()
+            except SourceBlocked:
+                self.block()
+                raise
+            except Exception:
+                if backoff and not probe:
+                    self._retry_at = self.clock() + self._backoff
+                    self._backoff = min(self._backoff * 2, MAX_BACKOFF_SECONDS)
+                raise
+            self._backoff = MIN_BACKOFF_SECONDS
+            if probe:
+                self.resume()
+            return result
+        finally:
+            if self.serial:
+                self._lock.release()
+
+
+GATES: Dict[str, SiteGate] = {
+    "pektino": SiteGate("Pektino", 0.0, serial=False),
+    "twiidol": SiteGate("TwiIdol", 1.0),
+    "twiclip": SiteGate("TwiClip", 1.0),
+    "sfmcompile": SiteGate("SFMCompile", 1.2),
+}
+_GATE_BY_HOST = {
+    **{host: GATES["pektino"] for host in PEKTINO_HOSTS},
+    TWIIDOL_HOST: GATES["twiidol"], TWICLIP_HOST: GATES["twiclip"], SFMCOMPILE_HOST: GATES["sfmcompile"],
 }
 
-TWIIDOL_RANGE_MAP = {
-    "daily": "24h",
-    "weekly": "1w",
-    "monthly": "1m",
-    "all": "1y",
-}
 
-TWICLIP_BOARD_MAP = {
-    "daily": "1d",
-    "weekly": "7d",
-    "monthly": "30d",
-    "all": "all",
-    "trending": "heat",
-    "heat": "heat",
-    "newest": "newest",
-}
-TWICLIP_SORT_MAP = {
-    "pv": "views",
-    "favorite": "likes",
-    "duration_desc": "duration",
-    "newest": "recent",
-}
-TWICLIP_FIXED_PAGE_SIZES = {
-    "newest": 20,
-}
-TWICLIP_DEFAULT_PAGE_SIZE = 40
+def gate_for_url(url: str) -> Optional[SiteGate]:
+    return _GATE_BY_HOST.get(urlsplit(url).hostname or "")
 
 
-# ── 限流与缓存 ──
-MIN_REQUEST_INTERVAL_SECONDS = 1.0
-CACHE_TTL_SECONDS = 900
-MAX_CACHE_ENTRIES = 64
-_FS_UNSAFE_RE = re.compile(r"[^A-Za-z0-9._-]+")
+def _own_host_policy(host: str):
+    def policy(url: str, hop: int) -> str:
+        parsed = urlsplit(url)
+        if parsed.scheme != "https" or parsed.hostname != host or "@" in parsed.netloc:
+            raise ValueError("不允许访问该地址")
+        return url
+    return policy
 
-_rate_lock = threading.Lock()
-_last_request_ts: Dict[str, float] = {}
+
+def _fetch_text(
+    source: str,
+    url: str,
+    *,
+    headers: Dict[str, str],
+    proxies,
+    limit: int,
+    html_expected: bool = False,
+    missing_ok: bool = False,
+    timeout=REQUEST_TIMEOUT,
+) -> str:
+    """取一个列表页的文本。不跟随重定向；missing_ok 时 404 返回空串。"""
+    name = GATES[source].name
+    host = urlsplit(url).hostname or ""
+    try:
+        # max_redirects=0：重定向原样返回，由下面按「需要验证」处理
+        with open_url(url, policy=_own_host_policy(host), proxies=proxies, headers=headers,
+                      timeout=timeout, max_redirects=0) as resp:
+            content_type = resp.headers.get("Content-Type", "").lower()
+            if missing_ok and resp.status_code == 404:
+                return ""
+            if (is_restricted(resp) or 300 <= resp.status_code < 400
+                    or ("html" in content_type and not html_expected)):
+                raise SourceBlocked(f"{name} 限流或需要验证（HTTP {resp.status_code}），已暂停请求 15 分钟")
+            if not 200 <= resp.status_code < 300:
+                raise ValueError(f"{name} 返回 HTTP {resp.status_code}")
+            return decode_body(resp, read_limited(resp, limit))
+    except requests.RequestException as exc:
+        raise ValueError(f"{name}：{friendly_request_error(exc, host)}") from exc
+
+
+def _json_rows(text: str, name: str) -> Tuple[dict, list]:
+    try:
+        payload = load_json(text)
+    except ValueError as exc:
+        raise ValueError(f"{name} 返回非 JSON 内容") from exc
+    rows = payload.get("items") if isinstance(payload, dict) else None
+    if not isinstance(rows, list):
+        raise ValueError(f"{name} 列表格式已变更")
+    return payload, rows
+
+
+# ── 缓存 ──
 
 _cache_lock = threading.Lock()
+# 两者的键都是 (榜单, 页码)，榜单是包含数据源、排序和每页条数的元组
 _list_cache: "OrderedDict[tuple, Tuple[float, List[dict], bool]]" = OrderedDict()
 _cursor_cache: "OrderedDict[tuple, object]" = OrderedDict()
-_source_link_cache: "OrderedDict[str, Tuple[float, Dict[str, str]]]" = OrderedDict()
+_link_cache: "OrderedDict[str, Tuple[float, Dict[str, str]]]" = OrderedDict()
+
+
+def reset_gates() -> None:
+    """更换代理后出口已经不同，之前的暂停不再适用。"""
+    for gate in GATES.values():
+        gate.reset()
 
 
 def clear_source_caches() -> None:
-    """清空备用源内存缓存（主要供测试与手动刷新使用）。"""
+    """清空列表、游标与原帖缓存，并复位限流状态（供测试使用）。"""
     with _cache_lock:
         _list_cache.clear()
         _cursor_cache.clear()
-        _source_link_cache.clear()
+        _link_cache.clear()
+    reset_gates()
 
 
-def _throttle(host: str, min_interval: float = MIN_REQUEST_INTERVAL_SECONDS) -> None:
-    """对同一备用源域名保持至少 min_interval 秒的请求间隔。"""
-    wait = 0.0
-    with _rate_lock:
-        now = time.monotonic()
-        prev = _last_request_ts.get(host, 0.0)
-        elapsed = now - prev
-        if elapsed < min_interval:
-            wait = min_interval - elapsed
-            _last_request_ts[host] = prev + min_interval
-        else:
-            _last_request_ts[host] = now
-    if wait > 0:
-        time.sleep(wait)
-
-
-def _cache_get(key: tuple) -> Optional[Tuple[List[dict], bool]]:
-    now = time.monotonic()
+def _remember(cache: OrderedDict, key, value) -> None:
     with _cache_lock:
-        entry = _list_cache.get(key)
-        if not entry:
+        cache[key] = value
+        cache.move_to_end(key)
+        while len(cache) > MAX_CACHE_ENTRIES:
+            cache.popitem(last=False)
+
+
+def _recall(cache: OrderedDict, key):
+    """读取带过期时间的缓存条目，值的首元素为过期时刻。"""
+    with _cache_lock:
+        entry = cache.get(key)
+        if entry is None:
             return None
-        expires_at, items, has_next = entry
-        if expires_at <= now:
-            _list_cache.pop(key, None)
+        if entry[0] <= time.monotonic():
+            del cache[key]
             return None
-        _list_cache.move_to_end(key)
-        return [dict(item) for item in items], has_next
+        cache.move_to_end(key)
+        return entry
 
 
-def _cache_set(key: tuple, items: List[dict], has_next: bool) -> None:
-    expires_at = time.monotonic() + CACHE_TTL_SECONDS
-    with _cache_lock:
-        _list_cache[key] = (expires_at, [dict(item) for item in items], has_next)
-        _list_cache.move_to_end(key)
-        while len(_list_cache) > MAX_CACHE_ENTRIES:
-            _list_cache.popitem(last=False)
+def _cached_page(board: tuple, page: int, refresh: bool,
+                 load: Callable[[Optional[object]], Tuple[List[dict], Optional[object]]]) -> Tuple[List[dict], bool]:
+    """取某个榜单的一页。load 接收本页游标（不知道时为 None），返回 (条目, 下一页游标)。"""
+    hit = None if refresh else _recall(_list_cache, (board, page))
+    if hit is None:
+        with _cache_lock:
+            cursor = _cursor_cache.get((board, page))
+        items, following = load(cursor)
+        if page == 1:
+            # 榜单已经变化，之前缓存的后续页与新的第一页会重复或漏掉条目
+            with _cache_lock:
+                for cache in (_list_cache, _cursor_cache):
+                    for key in [key for key in cache if key[0] == board]:
+                        del cache[key]
+        has_next = following is not None
+        _remember(_list_cache, (board, page), (time.monotonic() + CACHE_TTL_SECONDS, items, has_next))
+        if has_next:
+            _remember(_cursor_cache, (board, page + 1), following)
+    else:
+        _, items, has_next = hit
+    return [dict(item) for item in items], has_next
 
 
-def _cursor_set(key: tuple, cursor: object) -> None:
-    with _cache_lock:
-        _cursor_cache[key] = cursor
-        _cursor_cache.move_to_end(key)
-        while len(_cursor_cache) > MAX_CACHE_ENTRIES:
-            _cursor_cache.popitem(last=False)
+# ── 字段工具 ──
 
-
-def _cursor_get(key: tuple) -> object:
-    with _cache_lock:
-        return _cursor_cache.get(key)
-
-
-def _sanitize_id(raw: object) -> str:
-    cleaned = _FS_UNSAFE_RE.sub("_", str(raw or "").strip()).strip("_")
-    return cleaned[:100]
-
-
-def _friendly_source_error(site_name: str, exc: Exception) -> str:
-    msg = str(exc)[:300]
-    if isinstance(exc, requests.exceptions.ProxyError):
-        return (
-            f"{site_name}：{msg}（HTTP 代理连接失败：请确认代理地址与端口正确且部署环境可访问）"
-        )
-    if isinstance(
-        exc,
-        (
-            requests.exceptions.SSLError,
-            requests.exceptions.Timeout,
-            requests.exceptions.ConnectionError,
-        ),
-    ):
-        return (
-            f"{site_name}：{msg}（无法连通或连接超时：若当前网络无法直连，请配置可用的 HTTP 代理）"
-        )
-    return f"{site_name}：{msg}"
-
-
-def _check_blocked_response(resp: requests.Response, site_name: str) -> None:
-    """遇到 403/429/451 或 Cloudflare 验证页立即中止，不做绕过或重试。"""
-    status = resp.status_code
-    if status == 451:
-        raise ValueError(f"{site_name} 返回 451 地区/法律限制拦截，已停止请求（请更换网络环境或关闭该源）")
-    if status == 403:
-        raise ValueError(f"{site_name} 返回 403 拒绝访问，已停止请求（请稍后重试或关闭该数据源）")
-    if status == 429:
-        raise ValueError(f"{site_name} 返回 429 请求过于频繁，已停止请求（请稍后再试）")
-    cf_mitigated = (resp.headers.get("cf-mitigated") or "").lower()
-    if cf_mitigated == "challenge":
-        raise ValueError(f"{site_name} 触发 Cloudflare 验证，已停止请求")
-    content_type = (resp.headers.get("Content-Type") or "").lower()
-    if "html" in content_type:
-        snippet = (resp.text or "")[:1200]
-        if "Just a moment..." in snippet or "cf-browser-verification" in snippet:
-            raise ValueError(f"{site_name} 返回 Cloudflare 验证页，已停止请求")
-
-
-# ── 安全校验与规整工具 ──
-
-def get_sources_info(enabled_sources: Optional[List[str]] = None) -> List[dict]:
-    """返回所有已登记数据源的能力与启用状态。"""
-    enabled = set(enabled_sources if enabled_sources is not None else SOURCE_IDS)
-    return [
-        {**spec, "enabled": sid in enabled}
-        for sid, spec in SOURCE_SPECS.items()
-    ]
-
-
-def _safe_allowed_media_url(value: object) -> str:
-    url = _safe_http_url(value)
-    if not url:
+def _text(row: dict, key: str) -> str:
+    value = row.get(key)
+    if value is None or isinstance(value, (bool, dict, list)):
         return ""
-    host = urlparse(url).netloc.lower()
-    if host in ALLOWED_MEDIA_HOSTS:
-        return url
-    return ""
+    return str(value).strip()
 
 
-def _safe_x_url(value: object) -> str:
-    url = _safe_http_url(value)
-    if not url:
+def _count(row: dict, key: str) -> Optional[int]:
+    text = _text(row, key).removeprefix("≈").replace(",", "").strip()
+    return int(text) if re.fullmatch(r"[0-9]{1,18}", text) else None
+
+
+def _epoch_to_iso(value: str) -> str:
+    if not re.fullmatch(r"[0-9]{1,18}", value) or int(value) <= 0:
         return ""
-    host = urlparse(url).netloc.lower()
-    if host in ALLOWED_X_HOSTS:
-        return url
-    return ""
-
-
-def _normalize_float_duration(value: object) -> Optional[int]:
-    if value is None or isinstance(value, bool):
-        return None
+    number = int(value)
     try:
-        num = float(value)
-    except (TypeError, ValueError):
-        return None
-    if num <= 0:
-        return None
-    if num > 10000:
-        return max(1, round(num / 1000))
-    return max(1, round(num))
-
-
-def _ts_ms_to_iso(ts: object) -> str:
-    if ts is None or isinstance(ts, bool):
-        return ""
-    try:
-        value = float(ts)
-    except (TypeError, ValueError):
-        return ""
-    if value <= 0:
-        return ""
-    if value > 1e11:
-        value = value / 1000.0
-    try:
-        return datetime.fromtimestamp(value, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        moment = datetime.fromtimestamp(number // 1000 if number > 100_000_000_000 else number, tz=timezone.utc)
     except (OSError, OverflowError, ValueError):
         return ""
+    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _request_json(
-    url: str,
-    *,
-    params: Optional[dict],
-    headers: dict,
-    proxies,
-    site_name: str,
-    host: str,
-    timeout: int = REQUEST_TIMEOUT,
-) -> dict:
-    _throttle(host)
+def _trusted_image(value: str, *hosts: str) -> str:
     try:
-        resp = requests.get(
-            url,
-            params=params,
-            headers=headers,
-            timeout=timeout,
-            proxies=proxies or None,
-        )
-    except Exception as exc:
-        raise ValueError(_friendly_source_error(site_name, exc)) from exc
-
-    _check_blocked_response(resp, site_name)
-    if resp.status_code >= 400:
-        raise ValueError(f"{site_name} 返回 HTTP {resp.status_code}")
-
-    raw_text = (resp.text or "").strip()
-    if not raw_text:
-        raise ValueError(f"{site_name} 返回空响应（HTTP {resp.status_code}）")
-    try:
-        payload = resp.json()
-    except ValueError as exc:
-        raise ValueError(f"{site_name} 返回非 JSON 内容：{raw_text[:160]}") from exc
-    if not isinstance(payload, dict):
-        raise ValueError(f"{site_name} 响应结构异常")
-    return payload
+        parsed = urlsplit(value)
+        port = parsed.port
+    except ValueError:
+        return ""
+    if (len(value) <= 4096 and parsed.scheme == "https" and parsed.hostname in hosts
+            and port in (None, 443) and not parsed.username and not parsed.password):
+        return value
+    return ""
 
 
-# ── TwiIdol（www.twiidol.com） ──
+# ── TwiIdol（JSON 接口，游标分页） ──
 
-def parse_twiidol_item(raw: object) -> Optional[dict]:
-    """把 TwiIdol /api/ranking 或 /api/home|history 的条目规整为统一格式。
-
-    注意：TwiIdol 的 count 为站内下载/点赞行为计数，不代表 X 原生播放/点赞数，
-    因此 pv / favorite 统一保持 None，避免误导。
-    """
-    if not isinstance(raw, dict):
-        return None
-    video_url = _safe_allowed_media_url(raw.get("bestVideoUrl"))
-    if not video_url:
-        return None
-
-    tweet_id = str(raw.get("tweetId") or raw.get("mediaKey") or "").strip()
-    if tweet_id.isdigit() and len(tweet_id) >= 10:
-        video_id = tweet_id
-        tweet_url = f"https://x.com/i/web/status/{tweet_id}"
-    else:
-        video_id = _sanitize_id(generate_video_id(video_url))
-        tweet_url = ""
-    if not video_id:
-        return None
-
-    handle = _clean_handle(raw.get("userName"))
-    author_url = f"https://x.com/{handle}" if handle else ""
-    display_name = str(raw.get("userDisplayName") or "").strip()
-    title = display_name or (f"@{handle}" if handle else video_id)
-
-    thumb_url = _safe_allowed_media_url(raw.get("thumbnailUrl"))
-    posted_at = str(raw.get("createdAt") or "").strip() or _ts_ms_to_iso(raw.get("ts"))
-
-    return {
-        "id": video_id,
-        "url": video_url,
-        "thumbnail": thumb_url,
-        "title": title,
-        "pv": None,
-        "favorite": None,
-        "duration": None,
-        "posted_at": posted_at,
-        "comment_count": None,
-        "tweet_url": tweet_url,
-        "tweet_account": handle,
-        "author_url": author_url,
-        "url_cd": "",
-        "source": "twiidol",
-        "source_clip_id": None,
-        "likes_estimated": False,
-    }
-
-
-def parse_twiidol_items(raw_items: object) -> List[dict]:
-    if not isinstance(raw_items, list):
-        return []
-    result: List[dict] = []
-    seen = set()
-    for raw in raw_items:
-        item = parse_twiidol_item(raw)
-        if item is not None and item["id"] not in seen:
-            seen.add(item["id"])
-            result.append(item)
-    return result
-
-
-def fetch_twiidol_media(
-    proxies,
-    ranking_range: str = "weekly",
-    page: int = 1,
-    per_page: int = 30,
-    sort: str = "",
-    seed: str = "",
-) -> Tuple[List[dict], bool]:
-    safe_page = max(1, int(page))
-    safe_limit = max(1, min(100, int(per_page or 30)))
-    rng = str(ranking_range or "weekly").strip()
-    safe_sort = str(sort or "").strip()
-
-    is_random = rng == "random"
-    cache_key = ("twiidol", rng, safe_page, safe_limit, safe_sort)
-    if not is_random:
-        cached = _cache_get(cache_key)
-        if cached is not None:
-            return cached
-
-    headers = {
-        "Accept": "application/json",
-        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
-        "User-Agent": USER_AGENT,
-        "Referer": f"{TWIIDOL_ORIGIN}/zh-cn/ranking",
-    }
-
-    if rng in {"newest", "trending", "random"}:
-        endpoint = f"{TWIIDOL_ORIGIN}/api/history"
-        params: Dict[str, object] = {"range": "1y", "limit": safe_limit}
-        if is_random:
-            params["random"] = "1"
-            params["seed"] = str(seed or int(time.time() * 1000))
-        elif safe_page > 1:
-            cursor_key = ("twiidol", rng, safe_limit, safe_sort, safe_page - 1)
-            prev_cursor = _cursor_get(cursor_key)
-            params["cursor"] = prev_cursor if prev_cursor is not None else (safe_page - 1) * safe_limit
-    else:
-        api_range = TWIIDOL_RANGE_MAP.get(rng, "1w")
-        # 24h 的 likes 榜实测为空，views 全档位为空，统一仅在非 24h 且按收藏时切换 likes
-        metric = "likes" if (safe_sort == "favorite" and api_range != "24h") else "downloads"
+def twiidol_api_url(range_id: str, limit: int = 30, cursor: Optional[str] = None, seed: str = "") -> str:
+    size = max(1, min(100, int(limit)))
+    if range_id in TWIIDOL_BOARDS:
+        api_range, metric = TWIIDOL_BOARDS[range_id]
+        params = {"range": api_range, "limit": size, "metric": metric}
         endpoint = f"{TWIIDOL_ORIGIN}/api/ranking"
-        params = {"range": api_range, "limit": safe_limit, "metric": metric}
-        if safe_page > 1:
-            cursor_key = ("twiidol", rng, safe_limit, safe_sort, safe_page - 1)
-            prev_cursor = _cursor_get(cursor_key)
-            params["cursor"] = prev_cursor if prev_cursor is not None else (safe_page - 1) * safe_limit
-
-    payload = _request_json(
-        endpoint,
-        params=params,
-        headers=headers,
-        proxies=proxies,
-        site_name="TwiIdol",
-        host="www.twiidol.com",
-    )
-    items = parse_twiidol_items(payload.get("items"))
-    next_cursor = payload.get("nextCursor")
-    has_next = next_cursor is not None and len(items) > 0
-    if next_cursor is not None and not is_random:
-        _cursor_set(("twiidol", rng, safe_limit, safe_sort, safe_page), next_cursor)
-
-    if not is_random:
-        _cache_set(cache_key, items, has_next)
-    return items, has_next
-
-
-# ── TwiClip（twiclip.app） ──
-
-def _extract_twiclip_ids(clip_id: str) -> Tuple[str, str]:
-    """根据 clipId 前缀提取 (文件系统安全的去重 ID, pektino url_cd)。"""
-    m_pek = _PEKTINO_PREFIX_RE.match(clip_id)
-    if m_pek:
-        return _sanitize_id(f"twiclip_{clip_id}"), m_pek.group(1)
-
-    m_media = _MEDIA_PREFIX_RE.match(clip_id)
-    if m_media:
-        return m_media.group(1), ""
-
-    m_x = _X_PREFIX_RE.match(clip_id)
-    if m_x:
-        tweet_id = m_x.group(1)
-        idx = m_x.group(2)
-        if idx and idx != "1":
-            return f"{tweet_id}_{idx}", ""
-        return tweet_id, ""
-
-    return _sanitize_id(f"twiclip_{clip_id}"), ""
-
-
-def parse_twiclip_item(raw: object) -> Optional[dict]:
-    """把 TwiClip /api/clips 的单个条目规整为统一格式。
-
-    列表不预拉 /media/video/ 或 /tweet/，播放/下载时按需走 302 重定向到 video.twimg.com，
-    点击“来源”时再按 source_clip_id 懒解析 X 原帖链接。
-    """
-    if not isinstance(raw, dict):
-        return None
-    clip_id = str(raw.get("id") or "").strip()
-    if not _CLIP_ID_RE.match(clip_id):
-        return None
-
-    video_id, url_cd = _extract_twiclip_ids(clip_id)
-    if not video_id:
-        return None
-
-    handle = _clean_handle(raw.get("author"))
-    page_url = _safe_x_url(raw.get("page"))
-    tweet_url, handle, author_url = extract_source_links(page_url, handle)
-
-    caption = str(raw.get("caption") or "").strip()
-    if handle and caption:
-        stripped = _CAPTION_HANDLE_PREFIX_RE.sub("", caption).strip()
-        if stripped:
-            caption = stripped
-    title = caption or (f"@{handle}" if handle else clip_id)
-
-    likes_estimated = raw.get("estimated_likes") is not None
-    likes = _safe_int(raw.get("likes"))
-    views = _safe_int(raw.get("views"))
-    duration = _normalize_float_duration(raw.get("duration_seconds"))
-
-    quoted_id = quote(clip_id, safe="")
-    return {
-        "id": video_id,
-        "url": f"{TWICLIP_ORIGIN}/media/video/{quoted_id}",
-        "thumbnail": f"{TWICLIP_ORIGIN}/media/cover/{quoted_id}",
-        "title": title,
-        "pv": views,
-        "favorite": likes,
-        "duration": duration,
-        "posted_at": "",
-        "comment_count": None,
-        "tweet_url": tweet_url,
-        "tweet_account": handle,
-        "author_url": author_url,
-        "url_cd": url_cd,
-        "source": "twiclip",
-        "source_clip_id": clip_id,
-        "likes_estimated": likes_estimated,
-    }
-
-
-def parse_twiclip_items(raw_items: object) -> List[dict]:
-    if not isinstance(raw_items, list):
-        return []
-    result: List[dict] = []
-    seen = set()
-    for raw in raw_items:
-        item = parse_twiclip_item(raw)
-        if item is not None and item["id"] not in seen:
-            seen.add(item["id"])
-            result.append(item)
-    return result
-
-
-def fetch_twiclip_media(
-    proxies,
-    ranking_range: str = "daily",
-    page: int = 1,
-    per_page: int = 40,
-    sort: str = "",
-) -> Tuple[List[dict], bool]:
-    safe_page = max(1, int(page))
-    rng = str(ranking_range or "daily").strip()
-    board = TWICLIP_BOARD_MAP.get(rng, "1d")
-    page_size = TWICLIP_FIXED_PAGE_SIZES.get(board, TWICLIP_DEFAULT_PAGE_SIZE)
-    safe_sort = str(sort or "").strip()
-    api_sort = "rank" if board in {"heat", "newest"} else TWICLIP_SORT_MAP.get(safe_sort, "rank")
-
-    cache_key = ("twiclip", board, safe_page, api_sort)
-    cached = _cache_get(cache_key)
-    if cached is not None:
-        return cached
-
-    offset = (safe_page - 1) * page_size
-    params: Dict[str, object] = {
-        "board": board,
-        "offset": offset,
-        "sort": api_sort,
-        "likes": 0,
-    }
-    headers = {
-        "Accept": "application/json",
-        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
-        "User-Agent": USER_AGENT,
-        "Referer": f"{TWICLIP_ORIGIN}/",
-    }
-
-    payload = _request_json(
-        f"{TWICLIP_ORIGIN}/api/clips",
-        params=params,
-        headers=headers,
-        proxies=proxies,
-        site_name="TwiClip",
-        host="twiclip.app",
-    )
-    raw_items = payload.get("items") or []
-    items = parse_twiclip_items(raw_items)
-    total = _safe_int(payload.get("total"))
-    if total is not None:
-        has_next = offset + len(raw_items) < total and len(raw_items) > 0
     else:
-        has_next = len(raw_items) >= page_size
+        params = {"range": "1y", "limit": size}
+        endpoint = f"{TWIIDOL_ORIGIN}/api/history"
+        if range_id == "random":
+            return f"{endpoint}?{urlencode({**params, 'random': 1, 'seed': seed.strip() or '1'})}"
+    if cursor:
+        params["cursor"] = cursor
+    return f"{endpoint}?{urlencode(params)}"
 
-    _cache_set(cache_key, items, has_next)
-    return items, has_next
+
+def parse_twiidol_page(text: str) -> Tuple[List[dict], Optional[str]]:
+    """返回 (条目, 下一页游标)。
+
+    站内 count 是下载/点赞行为计数，不代表 X 的播放和点赞，因此 pv / favorite 保持为空；
+    updatedAt 是站点更新时间，也不能当作发帖时间。
+    """
+    payload, rows = _json_rows(text, "TwiIdol")
+    items: List[dict] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        try:
+            video_url = check_video_url("twiidol", _text(row, "bestVideoUrl"))
+        except ValueError:
+            continue
+        tweet_id = _text(row, "tweetId") or _text(row, "mediaKey")
+        if not re.fullmatch(r"[0-9]{10,25}", tweet_id):
+            continue
+        handle = clean_handle(row.get("userName"))
+        items.append({
+            "id": tweet_id,
+            "url": video_url,
+            "thumbnail": _trusted_image(_text(row, "thumbnailUrl"), X_IMAGE_HOST, TWIIDOL_HOST),
+            "title": _text(row, "userDisplayName")[:200] or (f"@{handle}" if handle else tweet_id),
+            "pv": None,
+            "favorite": None,
+            "duration": None,
+            "posted_at": _text(row, "createdAt") or _epoch_to_iso(_text(row, "ts")),
+            "comment_count": None,
+            "tweet_url": f"https://x.com/i/web/status/{tweet_id}",
+            "tweet_account": handle,
+            "author_url": author_link(handle),
+            "url_cd": "",
+            "source": "twiidol",
+            "source_clip_id": None,
+            "likes_estimated": False,
+        })
+    items = distinct_items(items)
+    cursor = _text(payload, "nextCursor")
+    return items, (cursor if cursor and items else None)
+
+
+_TWIIDOL_HEADERS = {
+    "Accept": "application/json",
+    "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.7",
+    "Referer": f"{TWIIDOL_ORIGIN}/zh-cn/ranking",
+}
+
+
+def _request_twiidol(proxies, url: str, timeout=REQUEST_TIMEOUT, probe=False) -> Tuple[List[dict], Optional[str]]:
+    return GATES["twiidol"].call(lambda: parse_twiidol_page(_fetch_text(
+        "twiidol", url, headers=_TWIIDOL_HEADERS, proxies=proxies, limit=1024 * 1024, timeout=timeout)), probe=probe)
+
+
+def fetch_twiidol_media(proxies, ranking_range: str = "weekly", page: int = 1, per_page: int = 30,
+                        sort: str = "", seed: str = "", refresh: bool = False) -> Tuple[List[dict], bool]:
+    safe_page = max(1, int(page))
+    limit = max(1, min(100, int(per_page or 30)))
+    range_id = resolve_range("twiidol", ranking_range)
+    # 旧版把点赞榜做成「按收藏排序」，旧链接仍按原意处理
+    if sort == "favorite" and f"{range_id}_likes" in TWIIDOL_BOARDS:
+        range_id = f"{range_id}_likes"
+
+    if range_id == "random":
+        # 随机流没有游标：同一 seed 总是返回同一批，翻页时换成派生 seed
+        base = seed.strip() or str(int(time.time() * 1000))
+        page_seed = base if safe_page == 1 else (
+            str(int(base) + safe_page - 1) if base.isdecimal() else f"{base}-{safe_page}")
+        items, _ = _request_twiidol(proxies, twiidol_api_url(range_id, limit, seed=page_seed))
+        return items, bool(items)
+
+    def load(cursor):
+        # 服务刚重启、没有上一页游标时，按条目偏移续上（站点游标就是偏移量）
+        if cursor is None and safe_page > 1:
+            cursor = str((safe_page - 1) * limit)
+        return _request_twiidol(proxies, twiidol_api_url(range_id, limit, cursor))
+
+    return _cached_page(("twiidol", range_id, limit), safe_page, refresh, load)
+
+
+# ── TwiClip（JSON 接口，偏移分页） ──
+
+def twiclip_page_size(range_id: str) -> int:
+    return TWICLIP_NEWEST_PAGE_SIZE if range_id == "newest" else TWICLIP_PAGE_SIZE
+
+
+def twiclip_api_url(range_id: str, offset: int = 0, sort: str = "") -> str:
+    board = find_range("twiclip", range_id)
+    code = TWICLIP_SORTS.get(sort, "rank") if board and board["sortable"] else "rank"
+    return (f"{TWICLIP_ORIGIN}/api/clips?board={TWICLIP_BOARDS[board['id']]}"
+            f"&sort={code}&offset={offset}&likes=0")
+
+
+_CAPTION_HANDLE_RE = re.compile(r"^@[A-Za-z0-9_]{1,30}(?:\s*·\s*|\s+|$)")
+
+
+def parse_twiclip_page(text: str, range_id: str, offset: int) -> Tuple[List[dict], Optional[int]]:
+    """返回 (条目, 下一页偏移)。
+
+    列表不预取视频和原帖：播放/下载时走 302 到视频 CDN，原帖按 clip_id 懒解析。
+    """
+    payload, rows = _json_rows(text, "TwiClip")
+    items: List[dict] = []
+    for index, row in enumerate(rows):
+        if not isinstance(row, dict):
+            continue
+        clip_id = _text(row, "id")
+        if not CLIP_ID_RE.fullmatch(clip_id):
+            continue
+        video_id, url_cd = clip_identity(clip_id)
+        rank = _count(row, "rank") or offset + index + 1
+        tweet_url, page_handle, _ = parse_x_post(row.get("page"))
+        handle = clean_handle(row.get("author")) or page_handle
+        caption = _text(row, "caption")[:500]
+        if handle and caption:
+            caption = _CAPTION_HANDLE_RE.sub("", caption).strip()
+        try:
+            seconds = float(_text(row, "duration_seconds") or 0)
+        except ValueError:
+            seconds = 0.0
+        items.append({
+            "id": video_id,
+            "url": f"{TWICLIP_ORIGIN}/media/video/{clip_id}",
+            "thumbnail": f"{TWICLIP_ORIGIN}/media/cover/{clip_id}",
+            "title": caption or (f"@{handle}" if handle else f"TwiClip #{rank}"),
+            "pv": _count(row, "views"),
+            "favorite": _count(row, "likes"),
+            "duration": max(1, round_half_up(seconds)) if 0 < seconds < float("inf") else None,
+            "posted_at": "",
+            "comment_count": None,
+            "tweet_url": tweet_url,
+            "tweet_account": handle,
+            "author_url": author_link(handle),
+            "url_cd": url_cd,
+            "source": "twiclip",
+            "source_clip_id": clip_id,
+            "likes_estimated": _count(row, "estimated_likes") is not None or _text(row, "likes").startswith("≈"),
+        })
+    items = distinct_items(items)
+    if rows and not items:
+        raise ValueError("TwiClip 未返回有效条目")
+    # 接口按原始名次计数，不是去重后的条数
+    following = offset + len(rows)
+    total = _count(payload, "total")
+    more = len(rows) >= twiclip_page_size(range_id) and (total is None or following < total)
+    return items, (following if more else None)
+
+
+_TWICLIP_HEADERS = {
+    "Accept": "application/json",
+    "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.7",
+    "Referer": f"{TWICLIP_ORIGIN}/",
+}
+
+
+def _request_twiclip(proxies, range_id: str, offset: int, sort: str, timeout=REQUEST_TIMEOUT, probe=False):
+    return GATES["twiclip"].call(lambda: parse_twiclip_page(_fetch_text(
+        "twiclip", twiclip_api_url(range_id, offset, sort), headers=_TWICLIP_HEADERS, proxies=proxies,
+        limit=1024 * 1024, timeout=timeout), range_id, offset), probe=probe)
+
+
+def fetch_twiclip_media(proxies, ranking_range: str = "daily", page: int = 1, per_page: int = 40,
+                        sort: str = "", refresh: bool = False) -> Tuple[List[dict], bool]:
+    """每页条数由站点决定，per_page 不生效。"""
+    range_id = resolve_range("twiclip", ranking_range)
+    safe_page = max(1, int(page))
+    api_sort = sort if find_range("twiclip", range_id)["sortable"] and sort in TWICLIP_SORTS else ""
+
+    def load(offset):
+        # 站点实际返回的行数可能与固定页长不同，优先用上一页算出的偏移
+        if offset is None:
+            offset = (safe_page - 1) * twiclip_page_size(range_id)
+        return _request_twiclip(proxies, range_id, offset, api_sort)
+
+    return _cached_page(("twiclip", range_id, api_sort), safe_page, refresh, load)
 
 
 def fetch_twiclip_source_info(proxies, clip_id: str) -> Dict[str, str]:
     """懒解析 TwiClip 条目对应的 X 原帖链接（通过 /tweet/{clip_id} 的 302 Location）。"""
     cid = str(clip_id or "").strip()
-    if not _CLIP_ID_RE.match(cid):
+    if not CLIP_ID_RE.fullmatch(cid):
         raise ValueError("无效的 TwiClip 条目标识 clip_id")
+    hit = _recall(_link_cache, cid)
+    if hit is not None:
+        return dict(hit[1])
 
-    now = time.monotonic()
-    with _cache_lock:
-        cached = _source_link_cache.get(cid)
-        if cached and cached[0] > now:
-            _source_link_cache.move_to_end(cid)
-            return dict(cached[1])
+    def fetch() -> Dict[str, str]:
+        try:
+            with open_url(f"{TWICLIP_ORIGIN}/tweet/{cid}", policy=_own_host_policy(TWICLIP_HOST), proxies=proxies,
+                          headers={**_TWICLIP_HEADERS, "Accept": "text/html,application/xhtml+xml,*/*;q=0.8"},
+                          timeout=PROBE_TIMEOUT, max_redirects=0) as resp:
+                if is_restricted(resp):
+                    raise SourceBlocked("TwiClip 限流或需要验证，已暂停请求 15 分钟")
+                tweet_url, handle, author_url = parse_x_post(resp.headers.get("Location"))
+        except requests.RequestException as exc:
+            raise ValueError(f"TwiClip：{friendly_request_error(exc, TWICLIP_HOST)}") from exc
+        return {"tweet_url": tweet_url, "tweet_account": handle, "author_url": author_url}
 
-    _throttle("twiclip.app")
-    headers = {
-        "Accept": "text/html,application/xhtml+xml,*/*;q=0.8",
-        "User-Agent": USER_AGENT,
-        "Referer": f"{TWICLIP_ORIGIN}/",
-    }
-    try:
-        resp = requests.get(
-            f"{TWICLIP_ORIGIN}/tweet/{quote(cid, safe='')}",
-            headers=headers,
-            timeout=PROBE_TIMEOUT,
-            proxies=proxies or None,
-            allow_redirects=False,
-        )
-    except Exception as exc:
-        raise ValueError(_friendly_source_error("TwiClip", exc)) from exc
-
-    _check_blocked_response(resp, "TwiClip")
-    location = resp.headers.get("Location", "")
-    tweet_url = _safe_x_url(location)
-    tweet_url, tweet_account, author_url = extract_source_links(tweet_url, "")
-    result = {
-        "tweet_url": tweet_url,
-        "tweet_account": tweet_account,
-        "author_url": author_url,
-    }
-    if tweet_url:
-        with _cache_lock:
-            _source_link_cache[cid] = (now + SOURCE_CACHE_TTL_SECONDS, dict(result))
-            _source_link_cache.move_to_end(cid)
-            while len(_source_link_cache) > MAX_CACHE_ENTRIES:
-                _source_link_cache.popitem(last=False)
-    return result
+    info = GATES["twiclip"].call(fetch, backoff=False)
+    if info["tweet_url"]:
+        _remember(_link_cache, cid, (time.monotonic() + LINK_CACHE_TTL_SECONDS, dict(info)))
+    return info
 
 
-# ── 统一调度与连通性探测 ──
+# ── SFMCompile（WordPress HTML） ──
+
+# 每段长度都有上限：页面异常（例如大量没有闭合的 <a）时，不设上限的写法耗时随长度的平方增长。
+# 手机和鸿蒙端用同一套规则，修改时要一起改
+_ARTICLE_RE = re.compile(r"<article\b", re.IGNORECASE)
+_ARTICLE_END_RE = re.compile(r"</article>", re.IGNORECASE)
+_SFM_MP4_RE = re.compile(
+    r"""https?://sfmcompile\.club/wp-content/uploads/[^\s"'<>]{1,1000}\.mp4""", re.IGNORECASE | re.ASCII)
+_SFM_POSTER_RE = re.compile(r"""poster=["'](https?://[^"']{1,1000})["']""", re.IGNORECASE)
+_SFM_TITLE_RE = re.compile(
+    r"""<a[^<>]{1,500}href=["'](https://sfmcompile\.club/([a-z0-9-]{1,200})/)["'][^<>]{0,500}>([^<]{2,200})</a>""",
+    re.IGNORECASE | re.ASCII)
+_HTML_ENTITIES = (("&amp;", "&"), ("&lt;", "<"), ("&gt;", ">"), ("&quot;", '"'), ("&#039;", "'"), ("&#39;", "'"))
+
+
+def sfmcompile_page_url(page: int = 1) -> str:
+    return f"{SFMCOMPILE_ORIGIN}/" if page <= 1 else f"{SFMCOMPILE_ORIGIN}/page/{page}/"
+
+
+def parse_sfmcompile_page(html: str) -> List[dict]:
+    items: List[dict] = []
+    for chunk in _ARTICLE_RE.split(html)[1:]:
+        block = _ARTICLE_END_RE.split(chunk, maxsplit=1)[0]
+        video = _SFM_MP4_RE.search(block)
+        if video is None:
+            continue
+        video_url = video.group(0).replace("http://", "https://", 1)
+        link = _SFM_TITLE_RE.search(block)
+        slug = link.group(2) if link else video_url.rsplit("/", 1)[-1].rsplit(".", 1)[0]
+        if not slug:
+            continue
+        title = link.group(3).strip() if link else ""
+        for entity, char in _HTML_ENTITIES:
+            title = title.replace(entity, char)
+        poster = _SFM_POSTER_RE.search(block)
+        items.append({
+            "id": sfmcompile_video_id(slug),
+            "url": video_url,
+            "thumbnail": poster.group(1).replace("http://", "https://", 1) if poster else "",
+            "title": (title or slug)[:200],
+            "pv": None,
+            "favorite": None,
+            "duration": None,
+            "posted_at": "",
+            "comment_count": None,
+            "tweet_url": link.group(1) if link else video_url,
+            "tweet_account": "",
+            "author_url": "",
+            "url_cd": "",
+            "source": "sfmcompile",
+            "source_clip_id": None,
+            "likes_estimated": False,
+        })
+    return distinct_items(items)
+
+
+_SFMCOMPILE_HEADERS = {
+    "Accept": "text/html,application/xhtml+xml",
+    "Accept-Language": "en-US,en;q=0.9",
+    "Referer": f"{SFMCOMPILE_ORIGIN}/",
+}
+
+
+def _request_sfmcompile(proxies, page: int, timeout=REQUEST_TIMEOUT, probe=False) -> List[dict]:
+    return GATES["sfmcompile"].call(lambda: parse_sfmcompile_page(_fetch_text(
+        "sfmcompile", sfmcompile_page_url(page), headers=_SFMCOMPILE_HEADERS, proxies=proxies, limit=2 * 1024 * 1024,
+        html_expected=True, missing_ok=True, timeout=timeout)), probe=probe)
+
+
+def fetch_sfmcompile_media(proxies, ranking_range: str = "newest", page: int = 1,
+                        refresh: bool = False) -> Tuple[List[dict], bool]:
+    """每页条数由站点决定；翻过最后一页时站点返回 404，按空页处理。"""
+    safe_page = max(1, int(page))
+
+    def load(_):
+        items = _request_sfmcompile(proxies, safe_page)
+        return items, safe_page + 1 if items else None
+
+    return _cached_page(("sfmcompile",), safe_page, refresh, load)
+
+
+# ── 统一入口 ──
+
+def get_sources_info(enabled_sources: Optional[List[str]] = None) -> List[dict]:
+    """返回所有已登记数据源的能力与启用状态。"""
+    enabled = set(SOURCE_IDS if enabled_sources is None else enabled_sources)
+    return [{**public_source(spec), "enabled": sid in enabled} for sid, spec in SOURCE_SPECS.items()]
+
+
+def _sort_page(items: List[dict], sort: str) -> List[dict]:
+    """Pektino 接口不支持的排序只在本页内进行，与 App 对已加载列表排序的做法一致。"""
+    if sort == "newest":
+        return sorted(items, key=lambda it: it["posted_at"] or "", reverse=True)
+    if sort == "duration_desc":
+        return sorted(items, key=lambda it: it["duration"] or 0, reverse=True)
+    if sort == "duration_asc":
+        return sorted(items, key=lambda it: it["duration"] or float("inf"))
+    return items
+
 
 def fetch_media_items(
     proxies,
@@ -679,121 +665,58 @@ def fetch_media_items(
     category: str = "",
     sort: str = "",
     seed: str = "",
+    refresh: bool = False,
 ) -> Tuple[List[dict], bool]:
-    """统一拉取入口：按 source 分发到 Pektino / TwiIdol / TwiClip。"""
+    """统一拉取入口：按 source 分发，返回 (items, has_next)。"""
     src = str(source or DEFAULT_SOURCE).strip().lower()
     if src == "twiidol":
-        return fetch_twiidol_media(
-            proxies,
-            ranking_range=ranking_range,
-            page=page,
-            per_page=per_page,
-            sort=sort,
-            seed=seed,
-        )
+        return fetch_twiidol_media(proxies, ranking_range, page, per_page, sort, seed, refresh)
     if src == "twiclip":
-        return fetch_twiclip_media(
-            proxies,
-            ranking_range=ranking_range,
-            page=page,
-            per_page=per_page,
-            sort=sort,
-        )
-
-    safe_cat = str(category or "").strip()
-    if safe_cat not in ALLOWED_CATEGORY_SLUGS:
-        safe_cat = ""
-    safe_sort = sort if sort in WATERFALL_SORT_OPTIONS else ""
-    items, has_next = fetch_pektino_media(
-        proxies,
-        ranking_range=ranking_range,
-        page=page,
-        per_page=per_page,
-        category=safe_cat,
-        sort=safe_sort or "pv",
-    )
-    for item in items:
-        item.setdefault("source", "pektino")
-        item.setdefault("source_clip_id", None)
-        item.setdefault("likes_estimated", False)
-    return items, has_next
+        return fetch_twiclip_media(proxies, ranking_range, page, per_page, sort, refresh)
+    if src == "sfmcompile":
+        return fetch_sfmcompile_media(proxies, ranking_range, page, refresh)
+    if src != "pektino":
+        raise ValueError(f"不支持的数据源：{src}")
+    items, has_next = GATES["pektino"].call(lambda: fetch_pektino_media(
+        proxies, ranking_range, page, per_page, str(category or "").strip(), sort), backoff=False)
+    return _sort_page(items, sort), has_next
 
 
-def resolve_source_links(
-    proxies,
-    *,
-    source: str = "pektino",
-    url_cd: str = "",
-    clip_id: str = "",
-) -> Dict[str, str]:
+def resolve_source_links(proxies, *, source: str = "pektino", url_cd: str = "", clip_id: str = "") -> Dict[str, str]:
     """统一的原帖链接补全入口。"""
     src = str(source or "pektino").strip().lower()
     if src == "twiclip" or (not url_cd and clip_id):
         return fetch_twiclip_source_info(proxies, clip_id)
     if src == "pektino" and url_cd:
-        return fetch_movie_source_info(proxies, url_cd)
+        return GATES["pektino"].call(lambda: fetch_movie_source_info(proxies, url_cd), backoff=False)
     raise ValueError("当前数据源不支持按此标识补全原帖链接")
 
 
-def probe_media_source(
-    proxies: Optional[Dict[str, str]],
-    source: str = DEFAULT_SOURCE,
-    timeout: int = PROBE_TIMEOUT,
-) -> dict:
+def probe_media_source(proxies, source: str = DEFAULT_SOURCE, timeout: int = PROBE_TIMEOUT) -> dict:
     """探测指定数据源连通性，供设置页“测速”使用。"""
     src = str(source or DEFAULT_SOURCE).strip().lower()
     if src == "pektino":
-        return probe_pektino_source(proxies, timeout=timeout)
-
+        result = probe_pektino_source(proxies, timeout=timeout)
+        if result["ok"]:
+            GATES["pektino"].resume()
+        return result
     started = time.monotonic()
+    count, error = None, None
     try:
         if src == "twiidol":
-            payload = _request_json(
-                f"{TWIIDOL_ORIGIN}/api/ranking",
-                params={"range": "1w", "limit": 1, "metric": "downloads"},
-                headers={
-                    "Accept": "application/json",
-                    "User-Agent": USER_AGENT,
-                    "Referer": f"{TWIIDOL_ORIGIN}/zh-cn/ranking",
-                },
-                proxies=proxies,
-                site_name="TwiIdol",
-                host="www.twiidol.com",
-                timeout=timeout,
-            )
-            count = len(payload.get("items") or [])
+            count = len(_request_twiidol(proxies, twiidol_api_url("weekly", 1), timeout, probe=True)[0])
         elif src == "twiclip":
-            payload = _request_json(
-                f"{TWICLIP_ORIGIN}/api/clips",
-                params={"board": "1d", "offset": 0, "sort": "rank", "likes": 0},
-                headers={
-                    "Accept": "application/json",
-                    "User-Agent": USER_AGENT,
-                    "Referer": f"{TWICLIP_ORIGIN}/",
-                },
-                proxies=proxies,
-                site_name="TwiClip",
-                host="twiclip.app",
-                timeout=timeout,
-            )
-            count = len(payload.get("items") or [])
+            count = len(_request_twiclip(proxies, "daily", 0, "", timeout, probe=True)[0])
+        elif src == "sfmcompile":
+            count = len(_request_sfmcompile(proxies, 1, timeout, probe=True))
         else:
             raise ValueError(f"未知数据源：{src}")
-    except Exception as exc:
-        elapsed = int((time.monotonic() - started) * 1000)
-        return {
-            "ok": False,
-            "status": None,
-            "elapsed_ms": elapsed,
-            "items": None,
-            "error": str(exc),
-        }
-
-    elapsed = int((time.monotonic() - started) * 1000)
+    except ValueError as exc:
+        error = str(exc)
     return {
-        "ok": True,
-        "status": 200,
-        "elapsed_ms": elapsed,
+        "ok": error is None,
+        "status": 200 if error is None else None,
+        "elapsed_ms": int((time.monotonic() - started) * 1000),
         "items": count,
-        "error": None,
+        "error": error,
     }

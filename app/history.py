@@ -1,18 +1,22 @@
-"""SQLite 下载历史与作者关注/屏蔽库（零外部依赖，使用标准库 sqlite3）。
+"""SQLite 下载历史（零外部依赖，使用标准库 sqlite3）。
 
 用途：
 - 记录已下载 / 已删除 / 已忽略的视频 ID，防止手动删除后定时任务重复抓回。
-- 记录作者的关注（follow）与屏蔽（block）关系。
+- 作者关注与屏蔽名单已移到状态库（见 sync.py），这里的 authors 表只供首次导入。
 """
 import sqlite3
 import threading
 import time
+from contextlib import closing, contextmanager
 from pathlib import Path
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, Iterable, Iterator, List, Optional, Set, Tuple
 
-from app.paths import APP_DIR
+from app.media_rules import legacy_ids, safe_id
+from app.migrate_history import migrate, target_counts
+from app.paths import HISTORY_DB_PATH, LEGACY_HISTORY_DB_PATH
 
-DB_PATH = APP_DIR / "history.db"
+DB_PATH = HISTORY_DB_PATH
+VIDEO_STATUSES = {"downloaded", "deleted", "ignored"}
 _db_lock = threading.RLock()
 _initialized_path: Optional[Path] = None
 
@@ -21,12 +25,24 @@ def _now_text() -> str:
     return time.strftime("%Y-%m-%d %H:%M:%S")
 
 
-def _connect() -> sqlite3.Connection:
+@contextmanager
+def _connect() -> Iterator[sqlite3.Connection]:
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(DB_PATH), timeout=10, check_same_thread=False)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
-    return conn
+    # sqlite3 自带的 with 只管事务、不关连接，这里两样都做
+    with closing(sqlite3.connect(str(DB_PATH), timeout=10, check_same_thread=False)) as conn, conn:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL")
+        yield conn
+
+
+def _adopt_legacy_db() -> None:
+    """把旧版放在程序目录里的历史库搬进持久目录，原文件保留。
+
+    失败时抛出异常而不是新建空库：空库会让下次启动误以为已经迁移过。
+    """
+    if DB_PATH == LEGACY_HISTORY_DB_PATH or not LEGACY_HISTORY_DB_PATH.is_file() or "videos" in target_counts(DB_PATH):
+        return
+    migrate(LEGACY_HISTORY_DB_PATH, DB_PATH)
 
 
 def ensure_db() -> None:
@@ -34,6 +50,7 @@ def ensure_db() -> None:
     with _db_lock:
         if _initialized_path == DB_PATH and DB_PATH.exists():
             return
+        _adopt_legacy_db()
         with _connect() as conn:
             conn.execute(
                 """
@@ -71,7 +88,10 @@ def ensure_db() -> None:
                 )
                 """
             )
-            conn.commit()
+            columns = {row["name"] for row in conn.execute("PRAGMA table_info(videos)")}
+            if "source" not in columns:
+                conn.execute("ALTER TABLE videos ADD COLUMN source TEXT DEFAULT ''")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_videos_url_cd ON videos(url_cd) WHERE url_cd != ''")
         _initialized_path = DB_PATH
 
 
@@ -95,9 +115,10 @@ def record_video_status(
     pv: Optional[int] = None,
     favorite: Optional[int] = None,
     posted_at: str = "",
+    source: str = "",
 ) -> None:
     vid = str(video_id or "").strip()
-    if not vid or status not in {"downloaded", "deleted", "ignored"}:
+    if not vid or status not in VIDEO_STATUSES:
         return
     ensure_db()
     now = _now_text()
@@ -118,6 +139,7 @@ def record_video_status(
                     pv = COALESCE(?, pv),
                     favorite = COALESCE(?, favorite),
                     posted_at = CASE WHEN ? != '' THEN ? ELSE posted_at END,
+                    source = CASE WHEN ? != '' THEN ? ELSE source END,
                     updated_at = ?
                 WHERE id = ?
                 """,
@@ -131,6 +153,7 @@ def record_video_status(
                     file_path, file_path,
                     duration, pv, favorite,
                     posted_at, posted_at,
+                    source, source,
                     now, vid,
                 ),
             )
@@ -139,15 +162,25 @@ def record_video_status(
                 """
                 INSERT INTO videos (
                     id, status, title, tweet_url, tweet_account, author_url, url_cd,
-                    file_path, duration, pv, favorite, posted_at, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    file_path, duration, pv, favorite, posted_at, source, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     vid, status, title, tweet_url, tweet_account, author_url, url_cd,
-                    file_path, duration, pv, favorite, posted_at, now, now,
+                    file_path, duration, pv, favorite, posted_at, source, now, now,
                 ),
             )
-        conn.commit()
+
+
+def mark_deleted(ids: Iterable[str], *, file_path: str = "", title: str = "", source: str = "") -> None:
+    """把同一条视频的所有记录标记为已删除；一条记录都没有的 ID 会补上。"""
+    wanted = [vid for vid in dict.fromkeys(str(i or "").strip() for i in ids) if vid]
+    for vid in wanted:
+        record_video_status(vid, "deleted", title=title, source=source)
+    if file_path:
+        with _db_lock, _connect() as conn:
+            conn.execute("UPDATE videos SET status='deleted', updated_at=? WHERE file_path=? AND status='downloaded'",
+                         (_now_text(), file_path))
 
 
 def remove_video_record(video_id: str) -> bool:
@@ -157,7 +190,6 @@ def remove_video_record(video_id: str) -> bool:
     ensure_db()
     with _db_lock, _connect() as conn:
         cur = conn.execute("DELETE FROM videos WHERE id = ?", (vid,))
-        conn.commit()
         return cur.rowcount > 0
 
 
@@ -180,14 +212,35 @@ def get_status_map(video_ids: List[str]) -> Dict[str, str]:
     return result
 
 
-def get_video_status(video_id: str) -> Optional[str]:
-    vid = str(video_id or "").strip()
-    if not vid:
-        return None
-    ensure_db()
-    with _db_lock, _connect() as conn:
-        row = conn.execute("SELECT status FROM videos WHERE id = ?", (vid,)).fetchone()
-        return str(row["status"]) if row else None
+def get_item_statuses(items: Iterable[dict]) -> Dict[str, str]:
+    """按条目查历史状态，兼容旧版服务端用另一种规则生成的 ID。
+
+    同一视频命中多条记录时以「已下载」优先，与 Android 端 HistorySnapshot 一致。
+    """
+    aliases: Dict[str, Set[str]] = {}
+    by_url_cd: Dict[str, str] = {}
+    for item in items:
+        vid, url_cd = str(item.get("id") or ""), str(item.get("url_cd") or "")
+        if not vid:
+            continue
+        aliases.setdefault(vid, {vid}).update(
+            legacy_ids(vid, source=str(item.get("source") or ""), url_cd=url_cd, url=str(item.get("url") or "")))
+        if url_cd:
+            aliases[vid].add(url_cd)
+        if url_cd and safe_id(url_cd) == vid:
+            by_url_cd[url_cd] = vid
+    found = get_status_map([alias for group in aliases.values() for alias in group])
+    hits = {vid: {found[a] for a in group if a in found} for vid, group in aliases.items()}
+    if by_url_cd:
+        keys = list(by_url_cd)
+        with _db_lock, _connect() as conn:
+            for i in range(0, len(keys), 400):
+                chunk = keys[i : i + 400]
+                marks = ",".join("?" for _ in chunk)
+                for row in conn.execute(f"SELECT url_cd, status FROM videos WHERE url_cd IN ({marks})", chunk):
+                    hits[by_url_cd[row["url_cd"]]].add(str(row["status"]))
+    order = ("downloaded", "deleted", "ignored")
+    return {vid: next(s for s in order if s in group) for vid, group in hits.items() if group}
 
 
 def list_history(
@@ -199,7 +252,7 @@ def list_history(
     offset = (safe_page - 1) * safe_size
     where = ""
     params: List[object] = []
-    if status in {"downloaded", "deleted", "ignored"}:
+    if status in VIDEO_STATUSES:
         where = "WHERE status = ?"
         params.append(status)
 
@@ -214,64 +267,13 @@ def list_history(
         return [dict(row) for row in rows], total
 
 
-# ── 作者关注 / 屏蔽 ──
+# ── 旧版作者名单 ──
 
-def set_author_relation(handle: object, relation: str, note: str = "") -> Optional[dict]:
-    norm = normalize_handle(handle)
-    if not norm:
-        return None
-    display = str(handle or "").strip().lstrip("@")
+def legacy_authors() -> List[dict]:
+    """旧版存在这里的关注与屏蔽名单，只供 sync.py 首次导入。"""
     ensure_db()
     with _db_lock, _connect() as conn:
-        if relation == "none":
-            conn.execute("DELETE FROM authors WHERE handle = ?", (norm,))
-            conn.commit()
-            return None
-        if relation not in {"follow", "block"}:
-            return None
-        now = _now_text()
-        conn.execute(
-            """
-            INSERT INTO authors (handle, display_handle, relation, note, created_at)
-            VALUES (?, ?, ?, ?, ?)
-            ON CONFLICT(handle) DO UPDATE SET
-                display_handle = excluded.display_handle,
-                relation = excluded.relation,
-                note = excluded.note
-            """,
-            (norm, display, relation, str(note or "").strip(), now),
-        )
-        conn.commit()
-        return {
-            "handle": norm,
-            "display_handle": display,
-            "relation": relation,
-            "note": str(note or "").strip(),
-            "created_at": now,
-        }
-
-
-def list_authors() -> Dict[str, List[dict]]:
-    ensure_db()
-    follows: List[dict] = []
-    blocks: List[dict] = []
-    with _db_lock, _connect() as conn:
-        rows = conn.execute("SELECT * FROM authors ORDER BY created_at DESC").fetchall()
-        for row in rows:
-            item = dict(row)
-            if item["relation"] == "follow":
-                follows.append(item)
-            elif item["relation"] == "block":
-                blocks.append(item)
-    return {"follows": follows, "blocks": blocks}
-
-
-def get_author_sets() -> Tuple[Set[str], Set[str]]:
-    data = list_authors()
-    return (
-        {x["handle"] for x in data["follows"]},
-        {x["handle"] for x in data["blocks"]},
-    )
+        return [dict(row) for row in conn.execute("SELECT * FROM authors")]
 
 
 def get_stats() -> dict:
@@ -283,9 +285,4 @@ def get_stats() -> dict:
         ).fetchall():
             if row["status"] in counts:
                 counts[row["status"]] = int(row["cnt"])
-        follows, blocks = get_author_sets()
-        return {
-            **counts,
-            "followed_authors": len(follows),
-            "blocked_authors": len(blocks),
-        }
+        return counts

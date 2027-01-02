@@ -1,34 +1,25 @@
-"""下载任务、失败重试与定时调度。"""
-import json
+"""定时下载：按规则抓榜单、筛选后交给持久队列，并跟踪本次进度。"""
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
-from pathlib import Path
-from typing import Dict, List, Optional, Tuple
-from urllib.parse import urlparse
+from typing import Dict, List, Optional, Set, Tuple
 
-import requests
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 
-from app.config import (
-    DEFAULT_SOURCE,
-    IMAGE_EXTS,
-    REQUEST_TIMEOUT,
-    SOURCE_IDS,
-    VIDEO_EXTS,
-    get_current_config,
-    resolve_download_root,
-)
-from app.history import get_author_sets, get_status_map, normalize_handle, record_video_status
+from app.config import config_error, ensure_usable, get_current_config
+from app.history import get_item_statuses, normalize_handle
+from app.library import library
 from app.logging_utils import append_log
-from app.media_api import USER_AGENT
+from app.net import build_proxies
 from app.sources import fetch_media_items
+from app.source_specs import SOURCE_SPECS
+from app.state import state
+from app.sync import get_author_sets
+from app.videos import from_feed_item
+from app.xtok_download import ACTIVE, DownloadQueue, queue
 
-MAX_DOWNLOAD_WORKERS = 3
-DOWNLOAD_ATTEMPTS = 2
-RETRY_INTERVAL_SECONDS = 1.5
+MAX_PAGES = 3
 
 scheduler = BackgroundScheduler(timezone="Asia/Shanghai")
 
@@ -48,433 +39,213 @@ runtime_state = {
 }
 
 
-def _set_progress(
-    *,
-    total: Optional[int] = None,
-    done: Optional[int] = None,
-    success: Optional[int] = None,
-    skipped: Optional[int] = None,
-    failed: Optional[int] = None,
-    current: Optional[str] = None,
-) -> None:
-    prog = dict(runtime_state["progress"])
-    if total is not None:
-        prog["total"] = total
-    if done is not None:
-        prog["done"] = done
-    if success is not None:
-        prog["success"] = success
-    if skipped is not None:
-        prog["skipped"] = skipped
-    if failed is not None:
-        prog["failed"] = failed
-    if current is not None:
-        prog["current"] = current
-    runtime_state["progress"] = prog
+def _set_progress(**changes) -> None:
+    # 整体替换而不是原地修改，读取方总能拿到一致的快照
+    runtime_state["progress"] = {**runtime_state["progress"], **changes}
 
 
-def build_proxies(proxy: str) -> Optional[Dict[str, str]]:
-    if not proxy:
-        return None
-    return {"http": proxy, "https": proxy}
+def restore_last_run() -> None:
+    """重启后仍显示上次执行结果。"""
+    saved = state.get("last_run")
+    if isinstance(saved, dict):
+        runtime_state["last_run_time"] = datetime.fromtimestamp(saved["time"]).strftime("%Y-%m-%d %H:%M:%S")
+        runtime_state["last_result"] = saved["result"]
 
 
-_ALLOWED_DOWNLOAD_EXTS = VIDEO_EXTS | IMAGE_EXTS | {".webm", ".m4v"}
+def last_run_timestamp() -> Optional[int]:
+    saved = state.get("last_run")
+    return int(saved["time"]) if isinstance(saved, dict) else None
 
 
-def get_file_ext_from_url(url: str, fallback: str) -> str:
-    parsed = urlparse(url)
-    ext = Path(parsed.path).suffix.lower()
-    if ext in _ALLOWED_DOWNLOAD_EXTS:
-        return ext
-    return fallback
+def next_run_time() -> Optional[datetime]:
+    job = scheduler.get_job("daily_download_job") if scheduler.running else None
+    return job.next_run_time if job is not None else None
 
 
-def download_binary(
-    session: requests.Session,
-    url: str,
-    target_path: Path,
-    proxies: Optional[Dict[str, str]],
-    attempts: int = DOWNLOAD_ATTEMPTS,
-) -> Tuple[bool, str]:
-    """流式下载文件到本地，失败自动重试。返回 (是否成功, 失败原因)。"""
-    last_error: Exception = ValueError("未尝试下载")
-    for attempt in range(1, max(1, attempts) + 1):
-        try:
-            with session.get(
-                url,
-                stream=True,
-                timeout=REQUEST_TIMEOUT,
-                proxies=proxies,
-                headers={"User-Agent": USER_AGENT},
-            ) as resp:
-                resp.raise_for_status()
-                tmp_path = target_path.with_suffix(target_path.suffix + ".part")
-                with tmp_path.open("wb") as f:
-                    for chunk in resp.iter_content(chunk_size=1024 * 256):
-                        if chunk:
-                            f.write(chunk)
-                tmp_path.replace(target_path)
-            return True, ""
-        except Exception as exc:
-            last_error = exc
-            if attempt < attempts:
-                time.sleep(RETRY_INTERVAL_SECONDS)
-    append_log(f"下载失败 {url} -> {target_path.name}，错误：{last_error}")
-    _cleanup_partial(target_path)
-    return False, str(last_error)[:300]
+def _skip_reason(item: dict, statuses: Dict[str, str], blocked: Set[str], min_duration: int) -> str:
+    status = statuses.get(item["id"])
+    if status:
+        return f"已在历史记录中（{status}）"
+    author = normalize_handle(item.get("tweet_account"))
+    if author and author in blocked:
+        return f"作者 @{author} 已屏蔽"
+    duration = item.get("duration")
+    if min_duration > 0 and duration is not None and duration < min_duration:
+        return f"时长 {duration}s < {min_duration}s"
+    if library.find(item["id"], source=item["source"], url_cd=item.get("url_cd") or "", url=item["url"]):
+        return "NAS 已有文件"
+    return ""
 
 
-def _cleanup_partial(target_path: Path) -> None:
-    for p in (target_path, target_path.with_suffix(target_path.suffix + ".part")):
-        try:
-            p.unlink(missing_ok=True)
-        except OSError:
-            pass
-
-
-def _resolve_item_dir(target_dir: Path, archive_mode: str, meta: Optional[dict]) -> Path:
-    """根据归档策略（flat / date / author）确定单条视频的保存目录。"""
-    if archive_mode == "date":
-        return target_dir / datetime.now().strftime("%Y-%m-%d")
-    if archive_mode == "author":
-        raw_author = str((meta or {}).get("tweet_account") or "").strip().lstrip("@")
-        safe = "".join(c for c in raw_author if c.isalnum() or c in "_-")
-        return target_dir / (safe or "unknown")
-    return target_dir
-
-
-def _invalidate_poster_cache() -> None:
-    try:
-        from app.poster import invalidate_scan_cache
-        invalidate_scan_cache()
-    except Exception:
-        pass
-
-
-def _write_sidecar_meta(target_dir: Path, video_id: str, meta: Optional[dict]) -> None:
-    """将原帖/作者等来源元数据写入同名 .meta.json，失败仅记警告。"""
-    if not meta:
-        return
-    clean = {
-        "id": video_id,
-        "title": str(meta.get("title") or "").strip(),
-        "tweet_url": str(meta.get("tweet_url") or "").strip(),
-        "tweet_account": str(meta.get("tweet_account") or "").strip(),
-        "author_url": str(meta.get("author_url") or "").strip(),
-        "url_cd": str(meta.get("url_cd") or "").strip(),
-        "duration": meta.get("duration"),
-        "posted_at": str(meta.get("posted_at") or "").strip(),
-        "comment_count": meta.get("comment_count"),
-        "pv": meta.get("pv"),
-        "favorite": meta.get("favorite"),
-        "source": str(meta.get("source") or "").strip(),
-    }
-    if not any(clean[k] for k in ("tweet_url", "tweet_account", "author_url", "url_cd", "posted_at", "duration")):
-        return
-    meta_path = target_dir / f"{video_id}.meta.json"
-    tmp_path = target_dir / f"{video_id}.meta.json.tmp"
-    try:
-        tmp_path.write_text(json.dumps(clean, ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp_path.replace(meta_path)
-    except OSError as exc:
-        append_log(f"警告：写入元数据失败（{meta_path.name}）：{exc}")
-        try:
-            tmp_path.unlink(missing_ok=True)
-        except OSError:
-            pass
-
-
-def _download_one(
-    session: requests.Session,
-    video_id: str,
-    video_url: str,
-    thumbnail_url: str,
-    target_dir: Path,
-    proxies: Optional[Dict[str, str]],
-    meta: Optional[dict] = None,
-) -> bool:
-    target_dir.mkdir(parents=True, exist_ok=True)
-    resolved_url = video_url
-
-    video_ext = get_file_ext_from_url(resolved_url, ".mp4")
-    thumb_ext = get_file_ext_from_url(thumbnail_url, ".jpg") if thumbnail_url else ".jpg"
-    video_path = target_dir / f"{video_id}{video_ext}"
-    thumb_path = target_dir / f"{video_id}{thumb_ext}"
-
-    ok_video, _ = download_binary(session, resolved_url, video_path, proxies)
-    if not ok_video:
-        return False
-
-    if thumbnail_url:
-        ok_thumb, thumb_err = download_binary(
-            session, thumbnail_url, thumb_path, proxies, attempts=1
-        )
-        if not ok_thumb:
-            append_log(
-                f"警告：封面下载失败，视频已保留：{target_dir.name}/{video_path.name}（{thumb_err}）"
-            )
-
-    _write_sidecar_meta(target_dir, video_id, meta)
-    record_video_status(
-        video_id,
-        "downloaded",
-        title=str((meta or {}).get("title") or ""),
-        tweet_url=str((meta or {}).get("tweet_url") or ""),
-        tweet_account=str((meta or {}).get("tweet_account") or ""),
-        author_url=str((meta or {}).get("author_url") or ""),
-        url_cd=str((meta or {}).get("url_cd") or ""),
-        file_path=str(video_path),
-        duration=(meta or {}).get("duration"),
-        pv=(meta or {}).get("pv"),
-        favorite=(meta or {}).get("favorite"),
-        posted_at=str((meta or {}).get("posted_at") or ""),
-    )
-    append_log(f"下载完成：{target_dir.name}/{video_path.name}")
-    return True
-
-
-def download_items(
-    session: requests.Session,
-    items: list,
-    target_dir: Path,
-    max_count: int,
-    proxies: Optional[Dict[str, str]],
-    track_progress: bool = False,
-    archive_mode: str = "flat",
-    min_duration_seconds: int = 0,
-    respect_history: bool = True,
-) -> Tuple[int, int, int]:
-    """并行下载列表中的视频（先去重/历史/黑名单/时长筛选，再并发下载），返回 (success, skip, fail)。"""
-    success_count = 0
-    skip_count = 0
-    fail_count = 0
-
-    item_ids = [str(it.get("id", "")).strip() for it in items if isinstance(it, dict)]
-    history_map = get_status_map(item_ids) if respect_history else {}
-    _follows, blocked_authors = get_author_sets() if respect_history else (set(), set())
-
-    candidates: List[Tuple[str, str, str, dict, Path]] = []
-    for item in items:
-        if len(candidates) >= max_count:
+def pick_candidates(rule: dict, proxies, min_duration: int, taken: Set[str]) -> Tuple[List[dict], int]:
+    """按规则逐页挑选还没下载过的视频，凑够数量或翻完 3 页为止。返回 (条目, 跳过数)。"""
+    limit = rule["max_downloads"]
+    per_page = next((size for size in (30, 50, 100) if size >= limit), 100)
+    blocked = get_author_sets()[1]
+    picked: List[dict] = []
+    skipped = 0
+    for page in range(1, MAX_PAGES + 1):
+        items, has_next = fetch_media_items(
+            proxies, source=rule["source"], ranking_range=rule["range"], page=page, per_page=per_page)
+        statuses = get_item_statuses(items)
+        queued = queue.statuses([item["id"] for item in items])
+        for item in items:
+            if len(picked) >= limit:
+                return picked, skipped
+            if item["id"] in taken:
+                continue
+            taken.add(item["id"])
+            reason = _skip_reason(item, statuses, blocked, min_duration)
+            if not reason and queued.get(item["id"]) in {*ACTIVE, "canceled"}:
+                reason = "已在下载队列中" if queued[item["id"]] != "canceled" else "下载任务曾被取消"
+            if reason:
+                skipped += 1
+                append_log(f"id {item['id']} {reason}，跳过")
+                continue
+            picked.append(item)
+        if not has_next:
             break
-        if not isinstance(item, dict):
-            skip_count += 1
+    return picked, skipped
+
+
+def _wait_for(ids: List[str], skipped: int, rejected: int, worker: DownloadQueue) -> Tuple[int, int]:
+    """等本次提交的任务全部结束，期间持续更新进度。返回 (成功数, 失败数)。"""
+    while True:
+        statuses = worker.statuses(ids)
+        # 记录被用户清除的任务不再等待
+        success = sum(1 for vid in ids if statuses.get(vid, "success") == "success")
+        active = [vid for vid in ids if statuses.get(vid) in ACTIVE]
+        failed = len(ids) - success - len(active) + rejected
+        current = next((vid for vid in active if statuses[vid] == "running"), "")
+        _set_progress(total=len(ids) + rejected, done=success + failed, success=success,
+                      failed=failed, skipped=skipped, current=current)
+        if not active or not worker.alive:
+            return success, failed
+        worker.wait_change(1.0)
+
+
+def _rules(cfg: dict) -> List[dict]:
+    rules = [{"source": cfg["default_source"], "range": cfg["ranking_range"],
+              "max_downloads": cfg["max_daily_downloads"]}]
+    rules += [dict(rule) for rule in cfg["extra_rules"] if rule["enabled"]]
+    return rules
+
+
+def _run(cfg: dict) -> str:
+    proxies = build_proxies(str(cfg["proxy"]))
+    enabled = set(cfg["enabled_sources"])
+    rules = _rules(cfg)
+    plan = sum(rule["max_downloads"] for rule in rules)
+    append_log(f"本次共 {len(rules)} 条规则，计划最多下载 {plan} 个视频（归档={cfg['archive_mode']}）")
+
+    submitted: List[str] = []
+    taken: Set[str] = set()
+    skipped = rejected = 0
+    for rule in rules:
+        name = f"{SOURCE_SPECS[rule['source']]['label']}/{rule['range']}"
+        if rule["source"] not in enabled:
+            append_log(f"规则 {name} 跳过：数据源已关闭")
             continue
-
-        video_id = str(item.get("id", "")).strip()
-        video_url = str(item.get("url", "")).strip()
-        thumbnail_url = str(item.get("thumbnail", "")).strip()
-        if not video_id:
-            skip_count += 1
-            append_log("条目缺少 id，已跳过")
+        append_log(f"执行规则：{name}（上限 {rule['max_downloads']}）")
+        try:
+            items, passed = pick_candidates(rule, proxies, cfg["min_duration_seconds"], taken)
+        except Exception as exc:
+            rejected += 1
+            append_log(f"规则 {name} 执行失败：{exc}")
             continue
-        if not video_url:
-            skip_count += 1
-            append_log(f"条目 {video_id} 缺少 url，已跳过")
-            continue
-
-        if respect_history:
-            hist_status = history_map.get(video_id)
-            if hist_status in {"downloaded", "deleted", "ignored"}:
-                skip_count += 1
-                append_log(f"id {video_id} 已在历史记录中（{hist_status}），跳过")
-                continue
-
-            author_handle = normalize_handle(item.get("tweet_account"))
-            if author_handle and author_handle in blocked_authors:
-                skip_count += 1
-                append_log(f"id {video_id} 作者 @{author_handle} 已屏蔽，跳过")
-                continue
-
-        if min_duration_seconds > 0:
-            dur = item.get("duration")
-            if isinstance(dur, (int, float)) and 0 < dur < min_duration_seconds:
-                skip_count += 1
-                append_log(f"id {video_id} 时长 {dur}s < {min_duration_seconds}s，跳过")
-                continue
-
-        dest_dir = _resolve_item_dir(target_dir, archive_mode, item)
-        if any((dest_dir / f"{video_id}{ext}").exists() for ext in VIDEO_EXTS) or any(
-            (target_dir / f"{video_id}{ext}").exists() for ext in VIDEO_EXTS
-        ):
-            skip_count += 1
-            append_log(f"id {video_id} 已存在，跳过")
-            continue
-
-        candidates.append((video_id, video_url, thumbnail_url, item, dest_dir))
-
-    if track_progress:
-        _set_progress(
-            total=len(candidates),
-            done=0,
-            success=0,
-            skipped=skip_count,
-            failed=0,
-            current=candidates[0][0] if candidates else "",
-        )
-
-    if not candidates:
-        return success_count, skip_count, fail_count
-
-    workers = min(MAX_DOWNLOAD_WORKERS, len(candidates))
-    with ThreadPoolExecutor(max_workers=workers) as executor:
-        futures = {
-            executor.submit(
-                _download_one,
-                session,
-                video_id,
-                video_url,
-                thumbnail_url,
-                dest_dir,
-                proxies,
-                meta,
-            ): video_id
-            for video_id, video_url, thumbnail_url, meta, dest_dir in candidates
-        }
-        for future in as_completed(futures):
-            vid = futures[future]
-            try:
-                if future.result():
-                    success_count += 1
-                else:
-                    fail_count += 1
-            except Exception as exc:
-                fail_count += 1
-                append_log(f"下载任务异常（id={vid}）：{exc}")
-            if track_progress:
-                _set_progress(
-                    done=success_count + fail_count,
-                    success=success_count,
-                    failed=fail_count,
-                    current=vid,
-                )
-
-    if track_progress:
-        _set_progress(current="")
-
-    if success_count > 0:
-        _invalidate_poster_cache()
-
-    return success_count, skip_count, fail_count
+        skipped += passed
+        for result in queue.submit_many((from_feed_item(item) for item in items), origin="schedule"):
+            if result["ok"]:
+                submitted.append(result["video_id"])
+            else:
+                rejected += 1
+                append_log(f"id {result['video_id']} 无法加入队列：{result['error']}")
+        _set_progress(total=len(submitted) + rejected, skipped=skipped, failed=rejected)
+    success, failed = _wait_for(submitted, skipped, rejected, queue)
+    if not queue.alive:
+        return "下载队列已停止，剩余任务将在服务重启后继续"
+    return f"任务完成：计划最多 {plan}，成功 {success}，跳过 {skipped}，失败 {failed}"
 
 
-def run_download_job() -> None:
+def run_download_job() -> bool:
+    """定时触发的入口。注册之后配置可能已经变化，执行前重新核对。"""
+    if not get_current_config()["auto_download_enabled"] or config_error():
+        append_log("定时下载已关闭或配置有问题，跳过本次触发")
+        return False
     with runtime_lock:
         if runtime_state["is_running"]:
             append_log("任务已在运行中，跳过本次触发")
-            return
+            return False
         runtime_state["is_running"] = True
+    return _run_claimed()
 
-    started = datetime.now()
-    runtime_state["last_run_time"] = started.strftime("%Y-%m-%d %H:%M:%S")
+
+def start_download_job() -> bool:
+    """用户手动执行一次；已在执行时返回 False，配置损坏时抛 ConfigBroken。"""
+    ensure_usable()
+    with runtime_lock:
+        if runtime_state["is_running"]:
+            return False
+        runtime_state["is_running"] = True
+    threading.Thread(target=_run_claimed, name="download-job", daemon=True).start()
+    return True
+
+
+def _run_claimed() -> bool:
+    started = time.time()
+    runtime_state["last_run_time"] = datetime.fromtimestamp(started).strftime("%Y-%m-%d %H:%M:%S")
     _set_progress(total=0, done=0, success=0, skipped=0, failed=0, current="拉取榜单中")
     append_log("开始执行下载任务")
-
     try:
-        cfg = get_current_config()
-        download_root = resolve_download_root(cfg["download_root"])
-        download_root.mkdir(parents=True, exist_ok=True)
-
-        proxy = str(cfg["proxy"]).strip()
-        proxies = build_proxies(proxy)
-        archive_mode = str(cfg.get("archive_mode", "flat") or "flat")
-        min_dur = int(cfg.get("min_duration_seconds", 0) or 0)
-        default_source = str(cfg.get("default_source", DEFAULT_SOURCE) or DEFAULT_SOURCE).strip().lower()
-        enabled_sources = set(cfg.get("enabled_sources") or SOURCE_IDS)
-        session = requests.Session()
-
-        rules = [
-            {
-                "source": default_source,
-                "range": str(cfg.get("ranking_range", "daily")).strip(),
-                "max_downloads": int(cfg["max_daily_downloads"]),
-            }
-        ]
-        for extra in cfg.get("extra_rules") or []:
-            if isinstance(extra, dict) and extra.get("enabled", True):
-                rules.append(
-                    {
-                        "source": str(extra.get("source") or default_source).strip().lower(),
-                        "range": str(extra.get("range", "trending")).strip(),
-                        "max_downloads": int(extra.get("max_downloads", 5)),
-                    }
-                )
-
-        total_plan = sum(r["max_downloads"] for r in rules)
-        total_s = total_k = total_f = 0
-        append_log(f"本次共 {len(rules)} 条规则，计划最多下载 {total_plan} 个视频（归档={archive_mode}）")
-
-        for rule in rules:
-            src = rule["source"]
-            rng = rule["range"]
-            limit = rule["max_downloads"]
-            if src not in enabled_sources:
-                append_log(f"规则 {src}/{rng} 跳过：数据源 {src} 已关闭")
-                continue
-            append_log(f"执行规则：{src}/{rng}（上限 {limit}）")
-            try:
-                items: List[dict] = []
-                seen_ids = set()
-                max_pages = 3
-                for page_num in range(1, max_pages + 1):
-                    page_items, has_next = fetch_media_items(
-                        proxies,
-                        source=src,
-                        ranking_range=rng,
-                        page=page_num,
-                        per_page=max(30, limit),
-                    )
-                    for it in page_items:
-                        if it["id"] not in seen_ids:
-                            seen_ids.add(it["id"])
-                            items.append(it)
-                    if not has_next or len(items) >= limit:
-                        break
-                s, k, f = download_items(
-                    session,
-                    items,
-                    download_root,
-                    limit,
-                    proxies,
-                    track_progress=True,
-                    archive_mode=archive_mode,
-                    min_duration_seconds=min_dur,
-                    respect_history=True,
-                )
-            except Exception as exc:
-                s, k, f = 0, 0, 1
-                _set_progress(failed=1, current="")
-                append_log(f"规则 {src}/{rng} 执行失败：{exc}")
-            total_s += s
-            total_k += k
-            total_f += f
-
-        result = (
-            f"任务完成：计划最多 {total_plan}，成功 {total_s}，"
-            f"跳过 {total_k}，失败 {total_f}"
-        )
-        append_log(result)
-        runtime_state["last_result"] = result
+        result = _run(ensure_usable())
     except Exception as exc:
-        err_msg = f"任务异常：{exc}"
-        append_log(err_msg)
-        runtime_state["last_result"] = err_msg
-    finally:
-        _set_progress(current="")
-        runtime_state["is_running"] = False
+        result = f"任务异常：{exc}"
+    append_log(result)
+    try:
+        state.set("last_run", {"time": int(started), "result": result})
+    except Exception as exc:
+        append_log(f"无法保存执行结果：{exc}")
+    _set_progress(current="")
+    runtime_state["last_result"] = result
+    runtime_state["is_running"] = False
+    return True
+
+
+_JOB_ID = "daily_download_job"
+_WATCH_ID = "config_watch"
+_scheduled = None  # 当前已注册的 cron，None 表示没有注册
 
 
 def update_schedule(cfg: Dict[str, object]) -> None:
-    scheduler.remove_all_jobs()
-    if not bool(cfg.get("auto_download_enabled", True)):
-        append_log("定时下载已关闭")
-    else:
-        cron_expr = str(cfg.get("schedule_cron", "0 3 * * *"))
-        scheduler.add_job(
-            run_download_job,
-            trigger=CronTrigger.from_crontab(cron_expr),
-            id="daily_download_job",
-            replace_existing=True,
-        )
-        append_log(f"定时任务已更新：cron={cron_expr}")
+    """按配置注册或撤销定时下载。配置有问题时一律撤销。"""
+    global _scheduled
+    cron_expr = str(cfg.get("schedule_cron", "0 3 * * *"))
+    wanted = cron_expr if cfg.get("auto_download_enabled", True) and not config_error() else None
+    if scheduler.get_job(_JOB_ID) is not None:
+        scheduler.remove_job(_JOB_ID)
+    _scheduled = wanted
+    if wanted is None:
+        append_log("定时下载已暂停：配置有问题" if config_error() else "定时下载已关闭")
+        return
+    scheduler.add_job(
+        run_download_job,
+        trigger=CronTrigger.from_crontab(wanted),
+        id=_JOB_ID,
+        replace_existing=True,
+        coalesce=True,
+        # 默认只容忍 1 秒延迟，NAS 休眠唤醒或负载高时会整次漏掉
+        misfire_grace_time=3600,
+    )
+    append_log(f"定时任务已更新：cron={wanted}")
+
+
+def refresh_schedule() -> None:
+    """配置文件可能被直接编辑、损坏或修好，发现变化就重新注册。"""
+    cfg = get_current_config()
+    wanted = cfg["schedule_cron"] if cfg["auto_download_enabled"] and not config_error() else None
+    if wanted != _scheduled:
+        update_schedule(cfg)
+
+
+def watch_config() -> None:
+    scheduler.add_job(refresh_schedule, "interval", seconds=60, id=_WATCH_ID, replace_existing=True, coalesce=True)

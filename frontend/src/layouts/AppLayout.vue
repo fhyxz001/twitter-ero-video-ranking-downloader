@@ -1,18 +1,22 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { useStatusStore } from '@/stores/status'
-import { useSearchStore } from '@/stores/search'
 import { useLibraryStore } from '@/stores/library'
+import { useQueueStore } from '@/stores/queue'
+import { useSearchStore } from '@/stores/search'
+import { useSessionStore } from '@/stores/session'
+import { useStatusStore } from '@/stores/status'
 import AppIcon from '@/components/AppIcon.vue'
+import ProgressRing from '@/components/common/ProgressRing.vue'
 import HistoryManagerDialog from '@/components/HistoryManagerDialog.vue'
-import XtokTasksDialog from '@/components/XtokTasksDialog.vue'
+import QueuePanel from '@/components/queue/QueuePanel.vue'
 import markUrl from '@/mark.svg'
 
 const navItems = [
   { path: '/', label: '下载任务', icon: 'tasks' },
   { path: '/poster', label: '本地视频', icon: 'library' },
   { path: '/waterfall', label: '远程视频', icon: 'discover' },
+  { path: '/phone', label: '手机连接', icon: 'phone' },
 ] as const
 const shortcuts = [
   { panel: 'follows', label: '关注', icon: 'following' },
@@ -24,7 +28,9 @@ const router = useRouter()
 const statusStore = useStatusStore()
 const searchStore = useSearchStore()
 const library = useLibraryStore()
-const showTasks = ref(false)
+const queue = useQueueStore()
+const session = useSessionStore()
+
 const isTaskPage = computed(() => route.path === '/')
 const isRunning = computed(() => statusStore.runtimeState.is_running)
 const progressText = computed(() => {
@@ -35,358 +41,358 @@ const progressText = computed(() => {
 const lastRunTime = computed(() => statusStore.runtimeState.last_run_time || '尚未执行')
 const lastResult = computed(() => statusStore.runtimeState.last_result || '待命中')
 const searchPlaceholder = computed(() =>
-  route.path === '/waterfall' ? '搜索已加载的视频标题或 ID' : '搜索本地视频文件名'
+  route.path === '/waterfall' ? '搜索已加载的视频标题或 ID' : '搜索本地视频'
 )
+const activeCount = computed(() => queue.activeTasks.length)
+const queueLabel = computed(() => {
+  if (activeCount.value) return `下载队列，${activeCount.value} 个进行中`
+  return queue.failedCount ? `下载队列，${queue.failedCount} 个失败` : '下载队列'
+})
+
+const hasSearch = (path: string) => path === '/poster' || path === '/waterfall'
 
 function navigate(path: string) {
   if (path !== route.path) router.push(path)
+  else window.scrollTo({ top: 0, behavior: 'smooth' })
 }
 
 function handleSearchSubmit() {
-  if (isTaskPage.value && searchStore.keyword.trim()) navigate('/poster')
+  if (!hasSearch(route.path) && searchStore.keyword.trim()) navigate('/poster')
 }
 
-watch(() => route.path, (next, prev) => {
-  library.panel = null
-  if (!(prev === '/' && next === '/poster')) searchStore.clear()
-})
+async function logout() {
+  try {
+    await session.logout()
+    router.replace('/login')
+  } catch {
+    // 提示已由拦截器给出
+  }
+}
+
+watch(
+  () => route.path,
+  (next, prev) => {
+    library.panel = null
+    queue.panelOpen = false
+    // 从没有列表的页面带着关键词进入本地视频时保留，其余切换都重新开始
+    if (hasSearch(prev) || next !== '/poster') searchStore.clear()
+  }
+)
 
 onMounted(() => {
-  statusStore.refresh()
   statusStore.startPolling()
+  queue.startPolling()
 })
-onUnmounted(() => statusStore.stopPolling())
+onUnmounted(() => {
+  statusStore.stopPolling()
+  queue.stopPolling()
+})
 </script>
 
 <template>
-  <div class="dy-shell" :class="{ 'is-task-page': isTaskPage }">
-    <aside class="dy-sidebar" aria-label="主导航">
-      <button class="dy-logo" type="button" aria-label="视频下载器，返回任务" @click="navigate('/')">
+  <div class="shell">
+    <aside class="sidebar" aria-label="主导航">
+      <button class="logo" type="button" aria-label="视频下载器，返回任务" @click="navigate('/')">
         <img :src="markUrl" width="32" height="32" alt="" />
         <span>视频下载器</span>
       </button>
-      <nav class="dy-rail-nav">
+      <nav class="rail">
         <button
           v-for="item in navItems"
           :key="item.path"
           type="button"
-          class="dy-rail-item"
+          class="rail-item"
           :aria-current="route.path === item.path ? 'page' : undefined"
-          :title="item.label"
           @click="navigate(item.path)"
         >
           <AppIcon :name="item.icon" :size="24" :filled="route.path === item.path" />
           <span>{{ item.label }}</span>
+          <i v-if="item.path === '/' && statusStore.configError" class="alert-dot" title="配置需要检查" />
         </button>
       </nav>
-      <div class="dy-rail-footer">
-        <div class="dy-rail-status">
-          <span class="status-dot" :class="{ 'is-running': isRunning }" />
-          {{ progressText }}
-        </div>
+      <div class="rail-footer">
+        <div class="rail-status"><span class="status-dot" :class="{ 'is-running': isRunning }" />{{ progressText }}</div>
         <div :title="lastRunTime">{{ lastRunTime }}</div>
         <div :title="lastResult">{{ lastResult }}</div>
       </div>
+      <button v-if="session.passwordSet" type="button" class="rail-logout" title="退出登录" @click="logout">
+        <AppIcon name="logout" :size="18" /><span>退出登录</span>
+      </button>
     </aside>
 
-    <div class="dy-main-col">
-      <header class="dy-header">
-        <button type="button" class="dy-mobile-logo" aria-label="视频下载器，返回任务" @click="navigate('/')">
+    <div class="main-col">
+      <header class="header">
+        <button type="button" class="mobile-logo" aria-label="视频下载器，返回任务" @click="navigate('/')">
           <img :src="markUrl" width="28" height="28" alt="" />
           <span v-if="isRunning" class="status-dot is-running" :title="progressText" />
         </button>
-        <form class="dy-search" role="search" @submit.prevent="handleSearchSubmit">
+        <form class="search" role="search" @submit.prevent="handleSearchSubmit">
           <input
             v-model="searchStore.keyword"
             type="text"
-            class="dy-search-input"
+            maxlength="100"
             :placeholder="searchPlaceholder"
             enterkeyhint="search"
+            autocomplete="off"
             aria-label="搜索视频"
             @keydown.esc="searchStore.clear()"
           />
-          <button v-if="searchStore.keyword" type="button" class="dy-search-clear" aria-label="清空" @click="searchStore.clear()">
-            <AppIcon name="x" :size="14" :stroke-width="2.4" />
+          <button v-if="searchStore.keyword" type="button" class="search-clear" aria-label="清空" @click="searchStore.clear()">
+            <AppIcon name="x" :size="12" :stroke-width="3" />
           </button>
-          <span class="dy-search-sep" aria-hidden="true" />
-          <button type="submit" class="dy-search-btn" aria-label="搜索">
+          <button type="submit" class="search-btn" aria-label="搜索">
             <AppIcon name="search" :size="18" :stroke-width="2.5" />
             <span>搜索</span>
           </button>
         </form>
-        <div class="dy-header-actions">
-          <button v-for="item in shortcuts" :key="item.panel" type="button" @click="library.panel = item.panel">
+        <div class="header-side">
+          <button v-for="item in shortcuts" :key="item.panel" type="button" class="shortcut" @click="library.panel = item.panel">
             <AppIcon :name="item.icon" :size="22" />
             {{ item.label }}
           </button>
-          <button type="button" class="dy-task-link" :title="`${progressText} · ${lastResult}（点击查看 Xtok 队列）`" @click="showTasks = true">
-            <AppIcon name="download" :size="18" />
-            {{ isRunning ? '运行中' : '任务' }}
+          <button
+            type="button"
+            class="queue-btn"
+            :class="{ 'is-active': activeCount > 0 }"
+            data-queue-target
+            aria-haspopup="dialog"
+            :aria-label="queueLabel"
+            @click="queue.panelOpen = true"
+          >
+            <ProgressRing v-if="activeCount > 0" :progress="queue.overallProgress" :size="26">
+              <b>{{ activeCount > 99 ? '99' : activeCount }}</b>
+            </ProgressRing>
+            <AppIcon v-else name="download" :size="20" />
+            <span class="queue-text">{{ activeCount > 0 ? '下载中' : '队列' }}</span>
+            <i v-if="!activeCount && queue.failedCount" class="queue-dot" />
           </button>
         </div>
       </header>
-      <main class="dy-content">
-        <div class="dy-content-inner"><slot /></div>
-      </main>
+
+      <Transition name="fade">
+        <div v-if="statusStore.offline" class="offline" role="status">连不上服务器，正在重试…</div>
+      </Transition>
+
+      <main class="content"><slot /></main>
     </div>
 
-    <nav class="dy-bottom-nav" aria-label="底部导航">
-      <button type="button" class="dy-bottom-tab" :aria-current="route.path === '/waterfall' ? 'page' : undefined" @click="navigate('/waterfall')">远程</button>
-      <button type="button" class="dy-bottom-tab" @click="library.panel = 'follows'">关注</button>
-      <button type="button" class="dy-bottom-tab" aria-label="下载任务" :aria-current="isTaskPage ? 'page' : undefined" @click="navigate('/')">
-        <span class="dy-create"><AppIcon name="plus" :size="23" :stroke-width="3" /></span>
+    <nav class="bottom-nav" aria-label="底部导航">
+      <button type="button" :aria-current="route.path === '/waterfall' ? 'page' : undefined" @click="navigate('/waterfall')">远程</button>
+      <button type="button" @click="library.panel = 'follows'">关注</button>
+      <button type="button" aria-label="下载任务" :aria-current="isTaskPage ? 'page' : undefined" @click="navigate('/')">
+        <span class="create"><AppIcon name="plus" :size="23" :stroke-width="3" /></span>
       </button>
-      <button type="button" class="dy-bottom-tab" @click="library.panel = 'history'">历史</button>
-      <button type="button" class="dy-bottom-tab" :aria-current="route.path === '/poster' ? 'page' : undefined" @click="navigate('/poster')">本地</button>
+      <button type="button" @click="library.panel = 'history'">历史</button>
+      <button type="button" :aria-current="route.path === '/poster' ? 'page' : undefined" @click="navigate('/poster')">本地</button>
     </nav>
-    <HistoryManagerDialog
-      :model-value="library.panel !== null"
-      :initial-tab="library.panel ?? 'follows'"
-      @update:model-value="library.panel = null"
-      @changed="library.revision++"
-    />
-    <XtokTasksDialog v-model="showTasks" />
+
+    <HistoryManagerDialog v-model="library.panel" />
+    <QueuePanel v-model="queue.panelOpen" />
   </div>
 </template>
 
 <style scoped>
-.dy-shell {
-  min-height: 100vh;
-  background: var(--dy-bg);
-}
+.shell { min-height: 100vh; }
 button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border: 0;
   padding: 0;
-  background: transparent;
+  border: 0;
+  background: none;
   color: inherit;
   font: inherit;
   white-space: nowrap;
   cursor: pointer;
-  transition: color .15s, background-color .15s;
+  transition: color .18s, background-color .18s, transform .2s var(--dy-ease);
 }
-.dy-sidebar {
+
+/* ---- 侧栏 ---- */
+.sidebar {
   position: fixed;
   inset: 0 auto 0 0;
   z-index: 30;
-  width: var(--dy-sidebar-w);
-  padding: 0 12px 20px;
   display: flex;
   flex-direction: column;
+  width: var(--dy-sidebar-w);
+  padding: 0 12px 14px;
   overflow: auto;
   background: var(--dy-bg-side);
 }
-.dy-logo {
-  min-height: var(--dy-header-h);
-  gap: 6px;
-  font-size: 18px;
-  font-weight: 700;
-  color: white;
-}
-.dy-rail-nav {
-  display: grid;
-  gap: 4px;
-  margin-top: 16px;
-}
-.dy-rail-item {
-  height: 44px;
+.logo { flex-shrink: 0; height: var(--dy-header-h); gap: 8px; font-size: 18px; font-weight: 700; }
+.logo:hover img { animation: dy-pop .4s var(--dy-ease); }
+.rail { display: grid; gap: 4px; margin-top: 14px; }
+.rail-item {
+  height: 46px;
   justify-content: flex-start;
-  padding-left: 16px;
-  border-radius: var(--dy-radius-lg);
   gap: 12px;
+  padding-left: 15px;
+  border-radius: var(--dy-radius-lg);
   color: var(--dy-text-2);
   font-size: 16px;
   font-weight: 500;
 }
-.dy-rail-item:hover { background: var(--dy-fill); color: white; }
-.dy-rail-item[aria-current] {
-  background: var(--dy-fill-hover);
-  color: white;
-  font-weight: 600;
-}
-.dy-rail-footer {
+.rail-item:hover { background: var(--dy-fill-subtle); color: #fff; }
+.rail-item:active { transform: scale(.96); }
+.rail-item[aria-current] { background: var(--dy-fill-hover); color: #fff; font-weight: 700; }
+.rail-item[aria-current] svg { animation: dy-pop .36s var(--dy-ease); }
+.alert-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--dy-red); }
+.rail-footer {
   margin-top: auto;
-  padding: 16px 4px 0;
+  padding: 14px 6px 0;
   border-top: 1px solid var(--dy-line);
   font-size: 12px;
   line-height: 1.8;
   color: var(--dy-text-3);
 }
-.dy-rail-footer > div {
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-.dy-rail-status { color: var(--dy-text-2); }
-.dy-rail-status .status-dot { margin: 0 4px 2px 0; }
-.dy-main-col { margin-left: var(--dy-sidebar-w); }
-.dy-header {
+.rail-footer > div { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.rail-status { color: var(--dy-text-2); }
+.rail-status .status-dot { margin: 0 6px 1px 0; }
+.rail-logout { flex-shrink: 0; gap: 8px; height: 36px; margin-top: 8px; border-radius: 10px; font-size: 13px; color: var(--dy-text-3); }
+.rail-logout:hover { background: var(--dy-fill); color: #fff; }
+
+/* ---- 顶栏 ---- */
+.main-col { margin-left: var(--dy-sidebar-w); }
+.header {
   position: sticky;
   top: 0;
   z-index: 25;
-  height: var(--dy-header-h);
-  padding: 0 30px 0 22px;
   display: flex;
   align-items: center;
   gap: 16px;
-  background: var(--dy-bg);
+  height: var(--dy-header-h);
+  padding: 0 28px 0 24px;
+  background: rgba(0, 0, 0, .82);
+  backdrop-filter: blur(18px);
 }
-.dy-mobile-logo, .dy-bottom-nav { display: none; }
-.dy-search {
-  /* Leave room for the header shortcuts as the rail collapses. */
-  width: clamp(333px, calc(33vw + 59px), 600px);
-  margin-left: clamp(0px, calc(34vw - 273px), 490px);
-  min-width: 0;
-  height: 42px;
+.mobile-logo, .bottom-nav { display: none; }
+.search {
   display: flex;
   align-items: center;
-  padding: 1px;
-  background: rgba(255, 255, 255, .15);
+  width: clamp(300px, 40vw, 600px);
+  height: 42px;
+  margin-inline: auto;
   border: 1px solid var(--dy-line-strong);
   border-radius: var(--dy-radius-lg);
-  transition: border-color .15s, background-color .15s;
+  background: var(--dy-surface-high);
+  transition: border-color .2s, background-color .2s;
 }
-.dy-search:hover { border-color: rgba(255, 255, 255, .4); }
-.dy-search:focus-within {
-  border-color: white;
-  box-shadow: inset 0 0 0 1px white;
-  background: var(--dy-surface-hover);
-}
-.dy-search-input {
+.search:hover { border-color: var(--dy-text-4); }
+.search:focus-within { border-color: #fff; background: var(--dy-surface); }
+.search input {
   flex: 1;
   min-width: 0;
-  padding: 0 12px;
   height: 100%;
-  border: none;
+  padding: 0 14px;
+  border: 0;
   outline: none;
-  background: transparent;
-  color: white;
-  line-height: 24px;
+  background: none;
+  color: #fff;
   font-family: inherit;
-  font-size: 16px;
-  font-weight: 500;
-}
-.dy-search-input::placeholder { color: var(--dy-text-3); }
-.dy-search-clear {
-  flex: 0 0 18px;
-  height: 18px;
-  margin-right: 12px;
-  border-radius: 50%;
-  color: var(--dy-surface);
-  background: var(--dy-text-3);
-}
-.dy-search-clear:hover { background: white; }
-.dy-search-sep { width: 1px; height: 16px; background: var(--dy-line-strong); }
-.dy-search-btn {
-  flex: 0 0 80px;
-  height: 100%;
-  gap: 4px;
-  border-radius: 0 10px 10px 0;
-  font-size: 16px;
-  font-weight: 500;
-}
-.dy-search-btn:hover { background: var(--dy-fill); }
-.dy-search:focus-within .dy-search-btn { background: white; color: var(--dy-bg); }
-.dy-header-actions {
-  margin-left: auto;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex-shrink: 0;
-}
-.dy-header-actions button {
-  flex-direction: column;
-  gap: 2px;
-  min-width: 32px;
-  height: 44px;
-  font-size: 12px;
-  color: var(--dy-text-3);
-}
-.dy-header-actions button:hover { color: white; }
-.dy-header-actions .dy-task-link {
-  flex-direction: row;
-  height: 38px;
-  min-width: 88px;
-  padding: 0 12px;
-  gap: 5px;
-  border-radius: var(--dy-radius-lg);
-  color: white;
   font-size: 15px;
   font-weight: 500;
-  background: var(--dy-red);
 }
-.dy-task-link:hover { background: var(--dy-red-hover); }
-.dy-content { padding: 16px 30px 36px 22px; }
-.dy-content-inner { max-width: 1560px; margin: 0 auto; }
-@media (min-width: 901px) {
-  .is-task-page .dy-content {
-    height: calc(100vh - var(--dy-header-h));
-    height: calc(100dvh - var(--dy-header-h));
-    overflow: auto;
-    padding-bottom: 20px;
-  }
-  .is-task-page .dy-content-inner { height: 100%; }
+.search input::placeholder { color: var(--dy-text-3); }
+.search-clear { flex-shrink: 0; width: 20px; height: 20px; margin-right: 10px; border-radius: 50%; background: var(--dy-text-3); color: #000; }
+.search-clear:hover { background: #fff; }
+.search-btn {
+  flex-shrink: 0;
+  width: 82px;
+  height: 100%;
+  gap: 5px;
+  border-left: 1px solid var(--dy-line-strong);
+  border-radius: 0 13px 13px 0;
+  font-size: 15px;
+  font-weight: 600;
 }
+.search-btn:hover { background: var(--dy-fill); }
+.search:focus-within .search-btn { background: #fff; color: #000; }
+
+.header-side { display: flex; align-items: center; gap: 14px; flex-shrink: 0; }
+.shortcut { flex-direction: column; gap: 1px; min-width: 36px; height: 46px; font-size: 12px; color: var(--dy-text-2); }
+.shortcut:hover { color: #fff; transform: translateY(-1px); }
+.queue-btn {
+  position: relative;
+  gap: 7px;
+  height: 40px;
+  min-width: 92px;
+  padding: 0 14px;
+  border-radius: var(--dy-radius-lg);
+  background: var(--dy-red-solid);
+  font-size: 15px;
+  font-weight: 600;
+}
+.queue-btn:hover { background: var(--dy-red); }
+.queue-btn:active { transform: scale(.95); }
+.queue-btn.is-active { background: var(--dy-surface-high); }
+.queue-btn.is-active:hover { background: #303036; }
+.queue-btn b { font-size: 11px; font-variant-numeric: tabular-nums; }
+.queue-dot { position: absolute; top: -3px; right: -3px; width: 11px; height: 11px; border: 2px solid #000; border-radius: 50%; background: var(--dy-gold); }
+
+.offline {
+  position: sticky;
+  top: var(--dy-header-h);
+  z-index: 24;
+  padding: 7px 16px;
+  background: var(--dy-red-soft);
+  color: #ffb3c1;
+  font-size: 13px;
+  text-align: center;
+}
+.content { max-width: 1680px; margin: 0 auto; padding: 14px 28px 40px 24px; }
+
 @media (min-width: 641px) and (max-width: 1220px) {
-  .dy-shell { --dy-sidebar-w: var(--dy-sidebar-compact-w); }
-  .dy-sidebar { padding-inline: 8px; }
-  .dy-logo span, .dy-rail-footer { display: none; }
-  .dy-rail-item {
-    height: 62px;
-    padding: 0;
-    flex-direction: column;
-    justify-content: center;
-    gap: 4px;
-    font-size: 12px;
-  }
-  .dy-search { margin-left: max(0px, calc(50vw - 400px)); width: clamp(333px, 35.5vw, 440px); }
+  .shell { --dy-sidebar-w: var(--dy-sidebar-compact-w); }
+  .sidebar { padding-inline: 8px; }
+  .logo span, .rail-footer { display: none; }
+  .rail-logout { margin-top: auto; }
+  .rail-logout span { display: none; }
+  .rail-item { flex-direction: column; justify-content: center; gap: 4px; height: 62px; padding: 0; font-size: 12px; }
 }
 @media (max-width: 800px) {
-  .dy-header, .dy-content { padding-inline: 16px; }
-  .dy-header-actions { gap: 6px; }
+  .header, .content { padding-inline: 16px; }
+  .search { width: auto; flex: 1; }
 }
 @media (max-width: 640px) {
-  .dy-sidebar, .dy-header-actions { display: none; }
-  .dy-main-col { margin: 0; }
-  .dy-header {
-    gap: 10px;
-    height: calc(52px + env(safe-area-inset-top, 0px));
-    padding: env(safe-area-inset-top, 0px) 12px 0;
-    background: var(--dy-mobile-bg);
+  .sidebar, .shortcut, .queue-text { display: none; }
+  .main-col { margin: 0; }
+  .header {
+    gap: 8px;
+    height: calc(52px + var(--dy-safe-top));
+    padding: var(--dy-safe-top) 10px 0 12px;
   }
-  .dy-mobile-logo { display: inline-flex; position: relative; height: 44px; }
-  .dy-mobile-logo .status-dot { position: absolute; right: 0; bottom: 8px; }
-  .dy-search { flex: 1; margin: 0; height: 36px; border-radius: 8px; background: var(--dy-fill); border-color: transparent; }
-  .dy-search-input { font-size: 16px; padding: 0 8px; }
-  .dy-search-input::placeholder { font-size: 14px; }
-  .dy-search-btn { flex-basis: 42px; border-radius: 0 6px 6px 0; }
-  .dy-search-btn span { display: none; }
-  .dy-shell { background: var(--dy-mobile-bg); }
-  .dy-content { padding: 8px 12px calc(var(--dy-bottomnav-h) + env(safe-area-inset-bottom, 0px) + 20px); }
-  .dy-bottom-nav {
+  .offline { top: calc(52px + var(--dy-safe-top)); }
+  .mobile-logo { display: inline-flex; position: relative; width: 36px; height: 44px; }
+  .mobile-logo .status-dot { position: absolute; right: 2px; bottom: 8px; }
+  .search { height: 38px; border-color: transparent; border-radius: 10px; }
+  .search input { padding: 0 10px; font-size: 16px; }
+  .search input::placeholder { font-size: 14px; }
+  .search-btn { width: 42px; border: 0; border-radius: 0 9px 9px 0; }
+  .search-btn span { display: none; }
+  .queue-btn, .queue-btn.is-active, .queue-btn:hover, .queue-btn.is-active:hover { min-width: 44px; width: 44px; height: 44px; padding: 0; background: none; }
+  .queue-dot { top: 7px; right: 6px; }
+  .content { padding: 6px 10px calc(var(--dy-bottomnav-h) + var(--dy-safe-bottom) + 20px); }
+  .bottom-nav {
     position: fixed;
     inset: auto 0 0;
     z-index: 35;
-    height: calc(var(--dy-bottomnav-h) + env(safe-area-inset-bottom, 0px));
-    padding-bottom: env(safe-area-inset-bottom, 0px);
     display: flex;
-    background: var(--dy-mobile-bg);
-    border-top: 1px solid var(--dy-line);
+    height: calc(var(--dy-bottomnav-h) + var(--dy-safe-bottom));
+    padding-bottom: var(--dy-safe-bottom);
+    background: var(--dy-bar);
   }
-  .dy-bottom-tab { flex: 1; color: var(--dy-text-3); font-size: 16px; font-weight: 600; }
-  .dy-bottom-tab[aria-current] { color: white; }
-  .dy-create {
-    width: 38px;
-    height: 28px;
+  .bottom-nav button { flex: 1; color: rgba(255, 255, 255, .62); font-size: 15px; font-weight: 600; }
+  .bottom-nav button:active { transform: scale(.92); }
+  .bottom-nav [aria-current] { color: #fff; font-size: 16px; font-weight: 700; }
+  .create {
     display: grid;
     place-items: center;
-    border: 3px solid white;
-    border-radius: 8px;
-    color: white;
+    width: 42px;
+    height: 29px;
+    border-radius: 9px;
+    background: #fff;
+    color: #000;
     box-shadow: -3px 0 var(--dy-cyan), 3px 0 var(--dy-red);
   }
-  [aria-current] .dy-create { color: var(--dy-mobile-bg); background: white; }
 }
 </style>
